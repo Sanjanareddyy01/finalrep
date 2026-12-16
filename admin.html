@@ -8973,7 +8973,8 @@ function unpooledPanel(){
     ['login','logout'].forEach(function(k){
       if(!(c.legs && c.legs[k])) return;
       rows.push({ nm:c.nm||c.ref||c.id||'(unnamed)', ref:c.ref||c.id||'', leg:k,
-                  time:(c.legs[k].time||''), pool:(c.legs[k].pool||''),
+                  /* the leg's clock is stored as .at; .time only on some build paths */
+                  time:(c.legs[k].at||c.legs[k].time||''), pool:(c.legs[k].pool||''),
                   area:(c.area||c.home||'') });
     });
   });

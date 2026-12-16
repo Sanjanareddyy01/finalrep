@@ -399,7 +399,7 @@ adminWindow.pullSheet(true).then(() => {
     skipped:  [{ ref:'EEE555', status:'timings', poolableWhen:'filling or confirmed' }] } };
   const savedCUS = adminWindow.CUS;
   adminWindow.CUS = [
-    { id:'AAA111', ref:'AAA111', nm:'Asha',   area:'Uppal',    legs:{ login:{ time:'9:00 AM', pool:'PL-1' } } },
+    { id:'AAA111', ref:'AAA111', nm:'Asha',   area:'Uppal',    legs:{ login:{ at:'9:00 AM', pool:'PL-1' } } },
     { id:'DDD444', ref:'DDD444', nm:'Deepak', area:'Boduppal', legs:{ login:{ time:'9:00 AM', pool:'' } } },
     { id:'EEE555', ref:'EEE555', nm:'Esha',   area:'Uppal',    legs:{ login:{ time:'9:00 AM', pool:'' } } }
   ];
@@ -409,6 +409,8 @@ adminWindow.pullSheet(true).then(() => {
     assert.ok(roster.includes(n), 'the roster must name ' + n);
   });
   assert.ok(/in PL-1/.test(roster), 'a seated rider must show the cab they are in');
+  assert.ok(roster.includes('9:00 AM'),
+    'the roster must show each leg\'s departure time - it is stored as .at, not .time');
   assert.ok(/route mismatch/.test(roster), 'an excluded rider must show the reason, spelled out');
   assert.ok(/timings/.test(roster), 'a rider the planner never considered must show their registration state');
   assert.ok(/in a cab/.test(roster) && /not pooled yet/.test(roster),
