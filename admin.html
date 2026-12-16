@@ -8839,7 +8839,7 @@ SCRpool = function(){
     tile('none','warn', unpooled,'Unassigned legs','riders with no pool at all')+
     '</div>';
 
-  if(S.poolFill==='none') h+=unpooledPanel();
+  h+=unpooledPanel();   /* every registration, listed in the tab itself */
 
   /* ---- filters ---- */
   var areas=[]; POOLS.forEach(function(p){ if(areas.indexOf(p.area)<0) areas.push(p.area); });
@@ -8880,7 +8880,7 @@ SCRpool = function(){
       '<div class="fbox"><input id="pq2" placeholder="Pool ID, customer, area or route…" value="'+
       esc(S.poolQ)+'"></div></div>';
 
-  h = poolApprovalCard() + srvPlanCard() + h;
+  h = poolApprovalCard() + srvPlanCard() + srvProposedCards() + h;
   return shell(h, head('pool','Pooling Centre',
     'Match riders into the best pools using the scoring system. A pool is one leg — login and logout '+
     'are matched separately — and it is full only when every seat is taken on every weekday.',
@@ -8893,41 +8893,131 @@ SCRpool = function(){
    pooled appeared nowhere: the tile counted it and there was no way to see who it
    was. This lists them by name with the reason, straight in the tab.
 --------------------------------------------------------------- */
+/* ---------------------------------------------------------------
+   THE PROPOSED CABS, AS CARDS IN THE TAB
+
+   The planner's groups used to live inside the "Server pooling plan" info box, so
+   a cab that was ready to run looked like a notice rather than a cab, and the
+   riders in it could only be seen by opening a panel inside that box. These are
+   the same groups rendered as cards in the tab itself, each with its riders on the
+   face of it, so every registration the planner has placed is visible where the
+   pools are.
+--------------------------------------------------------------- */
+function srvProposedCards(){
+  if(typeof liveOn!=='function' || !liveOn()) return '';
+  var s=S.srv||{};
+  if(!s.plan) return '';
+  var g=s.plan.groups||[];
+  if(!g.length) return '';
+
+  var h='<div class="sechd">Ready to pool &mdash; '+g.length+' cab'+(g.length===1?'':'s')+
+        ' the planner has matched</div>';
+  g.forEach(function(x,i){
+    var refs=srvRefs(i), open=(s.open===i);
+    var sameSlot=g.filter(function(y){ return y.leg===x.leg && y.time===x.time && y.seater===x.seater; }).length;
+    var names=refs.map(function(r){
+      var c=(typeof cus==='function')?cus(r):null;
+      return esc((c&&c.nm)?c.nm:r);
+    });
+    h+='<div class="pc2" style="border-left:3px solid #2f7d32">'+
+         '<div class="pc2top"><div class="pc2l">'+
+           '<div class="pc2h"><b>'+esc(x.leg==='login'?'Morning':'Evening')+' &middot; '+esc(x.time)+'</b>'+
+             '<span class="chip">proposed</span>'+
+             (sameSlot>1?'<span class="chip">cab '+esc(x.cabNo||1)+' of '+esc(sameSlot)+'</span>':'')+
+           '</div>'+
+           '<div class="pc2f"><span>'+esc(x.seater)+'-seater</span>'+
+             '<span><b>'+refs.length+'</b>/'+esc(x.seater)+' riders</span>'+
+             (x.totalKm!=null?'<span><b>'+esc(x.totalKm)+'</b> km</span>':'')+
+             (x.twoLegCount?'<span>'+esc(x.twoLegCount)+' owe an evening leg</span>':'')+
+             ((x.bench||[]).length?'<span>'+esc((x.bench||[]).length)+' on the bench</span>':'')+
+           '</div>'+
+           '<div class="note2" style="margin-top:4px">'+names.join(' &middot; ')+'</div>'+
+         '</div>'+
+         '<div class="pc2r">'+
+           (x.score!=null?'<span class="score '+(typeof band==='function'?band(x.score):'')+'">'+esc(x.score)+'/100</span>':'')+
+           (x.full?'<span class="ridchip ok">full</span>':'<span class="waitchip">partial</span>')+
+         '</div></div>'+
+         '<div class="pc2tabs"><div class="subs"></div><div class="pc2tr">'+
+           '<button class="bt sm" data-srvopen="'+i+'">'+(open?'Hide riders':'Riders and swaps')+'</button>'+
+           '<button class="bt pri" data-srvcreate="'+i+'">'+ic('pool')+'Pool them into this cab</button>'+
+         '</div></div>'+
+         (open?srvGroupDetail(x,i):'')+
+       '</div>';
+  });
+  return h;
+}
+
 function unpooledPanel(){
+  /* ---------------------------------------------------------------
+     EVERY REGISTRATION, IN THE TAB
+
+     The Pooling tab only ever listed POOLS, so a registration that had not been
+     pooled appeared nowhere: a counter knew about it and the info box summarised
+     it, but there was no way to see who it was. This lists every registered leg
+     with where it stands - in a cab, proposed for one, or not pooled and why.
+  --------------------------------------------------------------- */
+  var plan=(S.srv&&S.srv.plan)||null;
+
+  /* ref -> which proposed cab it sits in */
+  var proposed={};
+  ((plan&&plan.groups)||[]).forEach(function(g,i){
+    (g.members||[]).forEach(function(m){
+      proposed[m.ref+'|'+g.leg]={ n:i+1, time:g.time, seater:g.seater };
+    });
+  });
+  var why={}; ((plan&&plan.excluded)||[]).forEach(function(e){ why[e.ref]=e; });
+  var skip={}; ((plan&&plan.skipped)||[]).forEach(function(e){ skip[e.ref]=e; });
+
   var rows=[];
   CUS.forEach(function(c){
     ['login','logout'].forEach(function(k){
-      if(c.legs && c.legs[k] && !c.legs[k].pool){
-        rows.push({ name:c.nm||c.ref||'(unnamed)', ref:c.ref||'', leg:k,
-                    time:(c.legs[k].time||''), area:(c.area||c.home||'') });
-      }
+      if(!(c.legs && c.legs[k])) return;
+      rows.push({ nm:c.nm||c.ref||c.id||'(unnamed)', ref:c.ref||c.id||'', leg:k,
+                  time:(c.legs[k].time||''), pool:(c.legs[k].pool||''),
+                  area:(c.area||c.home||'') });
     });
   });
-  if(!rows.length){
-    return '<div class="why good">'+ic('ok')+'<div><b>Every registered leg is in a pool.</b></div></div>';
-  }
-  /* Anything the server could not consider at all, with its reason. */
-  var skip=((S.srv&&S.srv.plan&&S.srv.plan.skipped)||[]);
-  var why={}; skip.forEach(function(x){ why[String(x.ref)]=x; });
+  if(!rows.length) return '';
 
-  var h='<div class="ovl"><b>'+rows.length+' registered leg'+(rows.length>1?'s are':' is')+
-        ' not in a pool yet.</b> Every registration is listed here, pooled or not.'+
-        '<table class="tb" style="margin-top:8px"><thead><tr><th>Rider</th><th>Leg</th>'+
-        '<th>Time</th><th>From</th><th>Why not pooled</th></tr></thead><tbody>';
-  rows.slice(0,60).forEach(function(r){
-    var w=why[r.ref], reason;
-    if(w && w.reason==='status_not_poolable'){
-      reason='<span class="tag">registration is at &ldquo;'+esc(w.status)+'&rdquo;</span> '+
-             '<i class="note2">poolable once it reaches '+esc(w.poolableWhen||'')+'</i>';
-    } else if(w){ reason='<span class="tag">'+esc(w.reason)+'</span>'; }
-    else { reason='<i class="note2">waiting for a match on this leg</i>'; }
-    h+='<tr><td><b>'+esc(r.name)+'</b><br><i class="note2">'+esc(r.ref)+'</i></td>'+
-       '<td>'+(r.leg==='login'?'Morning':'Evening')+'</td><td>'+esc(r.time)+'</td>'+
-       '<td>'+esc(r.area)+'</td><td>'+reason+'</td></tr>';
+  var inCab=0, prop=0, out=0;
+  rows.forEach(function(r){
+    if(r.pool) inCab++;
+    else if(proposed[r.ref+'|'+r.leg]) prop++;
+    else out++;
   });
-  h+='</tbody></table>';
-  if(rows.length>60) h+='<div class="note2">and '+(rows.length-60)+' more</div>';
-  return h+'</div>';
+
+  var h='<div class="sechd">Every registration &mdash; '+rows.length+' booked leg'+
+        (rows.length===1?'':'s')+'</div>'+
+        '<div class="note2" style="margin:-4px 0 8px">'+inCab+' in a cab &middot; '+
+        prop+' proposed &middot; '+out+' not pooled yet</div>'+
+        '<div class="scroll"><table class="t"><thead><tr><th>Rider</th><th>Leg</th><th>Time</th>'+
+        '<th>From</th><th>Where it stands</th></tr></thead><tbody>';
+
+  rows.sort(function(a,b){
+    var ra=a.pool?0:(proposed[a.ref+'|'+a.leg]?1:2);
+    var rb=b.pool?0:(proposed[b.ref+'|'+b.leg]?1:2);
+    return ra-rb || String(a.nm).localeCompare(String(b.nm));
+  });
+
+  rows.forEach(function(r){
+    var state, pr=proposed[r.ref+'|'+r.leg];
+    if(r.pool){
+      state='<span class="chip ok dot">in '+esc(r.pool)+'</span>';
+    } else if(pr){
+      state='<span class="chip dot">proposed cab '+pr.n+'</span>';
+    } else if(skip[r.ref]){
+      state='<span class="tag">registration at &ldquo;'+esc(skip[r.ref].status)+'&rdquo;</span>'+
+            '<i class="note2"> pooled once it reaches '+esc(skip[r.ref].poolableWhen||'')+'</i>';
+    } else if(why[r.ref]){
+      state='<span class="tag red dot">'+esc(String(why[r.ref].reason).replace(/_/g,' '))+'</span>';
+    } else {
+      state='<i class="note2">waiting for a match on this leg</i>';
+    }
+    h+='<tr><td><b>'+esc(r.nm)+'</b><br><i class="note2">'+esc(r.ref)+'</i></td>'+
+       '<td>'+(r.leg==='login'?'Morning':'Evening')+'</td><td>'+esc(r.time)+'</td>'+
+       '<td>'+esc(r.area)+'</td><td>'+state+'</td></tr>';
+  });
+  return h+'</tbody></table></div>';
 }
 
 function tile(k,icon,num,lbl,sub){
@@ -16034,53 +16124,21 @@ function srvGroupDetail(g, gi){
 
 function srvPlanCard(){
   if(typeof liveOn!=='function' || !liveOn()) return '';
-  var s=S.srv||{}, h='<div class="why info" style="margin:0 0 12px"><div style="flex:1;min-width:0"><b>Server pooling plan</b> ';
-  if(s.busy) h+='<span>Working on it…</span>';
+  var s=S.srv||{};
+  /* Just the state of the last check. The cabs it proposes are cards in the tab
+     (srvProposedCards) and every registration is in the roster below them, so
+     listing them again in here only buried them in a notice. */
+  var h='<div class="why info" style="margin:0 0 12px"><div style="flex:1;min-width:0"><b>Pooling plan</b> ';
+  if(s.busy) h+='<span>Working on it&hellip;</span>';
   else if(s.err) h+='<span style="color:#B42323">'+esc(s.err)+'</span>';
   else if(s.plan){
-    var g=s.plan.groups||[], ex=s.plan.excluded||[];
-    h+='<span>'+g.length+' group'+(g.length===1?'':'s')+' can share a cab on an approved route'+(ex.length?' · '+ex.length+' rider'+(ex.length===1?'':'s')+' left out':'')+'.</span>';
-    g.forEach(function(x,i){
-      var refs=srvRefs(i);
-      var open=(s.open===i);
-      /* How many cabs this slot produced, so "cab 2 of 3" reads as one slot split
-         across cabs rather than three pools that look the same. */
-      var sameSlot=g.filter(function(y){ return y.leg===x.leg && y.time===x.time && y.seater===x.seater; }).length;
-      h+='<div style="display:flex;gap:10px;align-items:center;margin-top:7px;flex-wrap:wrap"><span>'+
-        esc(x.routeId)+' · '+esc(x.leg)+' · '+esc(x.time)+' · '+esc(x.seater)+' seater'+
-        (sameSlot>1?' · <b>cab '+esc(x.cabNo||1)+' of '+esc(sameSlot)+'</b>':'')+' · '+
-        refs.length+' rider'+(refs.length===1?'':'s')+
-        (x.full?' · <b>full</b>':' · partial')+
-        (x.score!=null?' · <b>'+esc(x.score)+'/100</b>':'')+
-        (x.totalKm!=null?' · '+esc(x.totalKm)+' km':'')+
-        (x.twoLegCount?' · '+esc(x.twoLegCount)+' owe an evening leg':'')+
-        ((x.bench||[]).length?' · '+esc((x.bench||[]).length)+' waiting':'')+
-        '</span>'+
-        '<button class="bt sm" data-srvopen="'+i+'">'+(open?'Hide riders':'Riders and swaps')+'</button>'+
-        '<button class="bt sm" data-srvcreate="'+i+'">Create pool</button></div>';
-      if(open) h+=srvGroupDetail(x,i);
-    });
-    if(ex.length){
-      var why={}; ex.forEach(function(e){ why[e.reason]=(why[e.reason]||0)+1; });
-      h+='<div style="margin-top:7px;font-size:12px;opacity:.8">Left out: '+Object.keys(why).map(function(k){ return esc(k.replace(/_/g,' '))+' ('+why[k]+')'; }).join(', ')+'</div>';
-    }
-
-    /* Registrations the planner never considered. Without this the panel showed a
-       pool that had quietly ignored people, and there was no way to find out why
-       — it read as pooling being broken when pooling had never seen them. */
-    var sk=s.plan.skipped||[];
-    if(sk.length){
-      var byStatus={};
-      sk.forEach(function(x){ (byStatus[x.status||x.reason]=byStatus[x.status||x.reason]||[]).push(x.ref); });
-      h+='<div style="margin-top:8px;padding:8px;border:1px solid #e0b860;background:#fff8e8;border-radius:7px;font-size:12px">'+
-         '<b>'+sk.length+' registration'+(sk.length===1?'':'s')+' not considered for pooling</b>'+
-         Object.keys(byStatus).map(function(st){
-           return '<div style="margin-top:3px">status <b>'+esc(st)+'</b>: '+esc(byStatus[st].join(', '))+'</div>';
-         }).join('')+
-         '<div style="margin-top:4px;opacity:.8">Only '+esc((sk[0]&&sk[0].poolableWhen)||'filling or confirmed')+' registrations are pooled. These are not a pooling failure — the planner never saw them.</div>'+
-         '</div>';
-    }
-  } else h+='<span>Asks the backend which waiting riders can share a cab on an approved route.</span>';
+    var g=s.plan.groups||[];
+    var seated=0; g.forEach(function(x){ seated+=((x.members||[]).length)||0; });
+    h+='<span>'+g.length+' cab'+(g.length===1?'':'s')+' matched'+
+       (seated?' &middot; '+seated+' rider'+(seated===1?'':'s')+' placed':'')+
+       '. They are listed below, with every other registration.</span>';
+  }
+  else h+='<span>Asks the backend which waiting riders can share a cab.</span>';
   return h+'</div><button class="bt sm" data-srvplan="1">'+(s.plan?'Refresh':'Check now')+'</button></div>';
 }
 
