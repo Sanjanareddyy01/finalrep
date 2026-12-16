@@ -62,6 +62,38 @@ var STEP = {
  *  UTILITY & NORMALIZATION HELPERS
  * ========================================================================= */
 
+/* ---------------------------------------------------------------
+   WHAT 'in', 'out' AND 'two' MEAN IN THE Ride COLUMN
+
+   The rider panel records the shape of the booking as one of three codes, which is
+   why the sheet reads "in", "out" or "two":
+
+     in   - morning only: we DROP them at the office     (RIDE_OPTION drop_only)
+     out  - evening only: we PICK them UP from the office (RIDE_OPTION pickup_only)
+     two  - both legs, the ordinary commute
+
+   Nothing in the backend or either panel ever read the column back, so it was
+   write-only shorthand that made sense only to whoever wrote the form. normRide_
+   maps any spelling to the code; rideLabel_ gives the words written to the sheet so
+   the column can be read without a key.
+--------------------------------------------------------------- */
+function normRide_(v) {
+  var t = String(v == null ? '' : v).trim().toLowerCase();
+  if (!t) return '';
+  if (t === 'in' || t === 'drop_only' || t === 'morning only' || t === 'morning') return 'in';
+  if (t === 'out' || t === 'pickup_only' || t === 'evening only' || t === 'evening') return 'out';
+  if (t === 'two' || t === 'both' || t === 'both ways' || t === 'return') return 'two';
+  return '';
+}
+
+function rideLabel_(code) {
+  var c = normRide_(code);
+  if (c === 'in') return 'Morning only';
+  if (c === 'out') return 'Evening only';
+  if (c === 'two') return 'Both ways';
+  return '';
+}
+
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -568,8 +600,25 @@ function saveLead_(d) {
   put('Login time', d.reach || d['Login time']);
   put('Logout time', d.leave || d['Logout time']);
   put('Days', d.days || d.Days);
+
+  /* ---------------------------------------------------------------
+     ONE-WAY BOOKINGS MUST NOT CARRY THE OTHER LEG'S TIME
+
+     put() above writes only non-empty values, which is right for a multi-step
+     registration where each step sends a slice of the row. But it means a value can
+     never be CLEARED: a rider who entered a reach time early and then chose
+     evening-only kept that stale Login time for ever, so the sheet showed both a
+     morning and an evening time for a one-way booking.
+
+     Ride is authoritative about the shape of the booking, so clear the leg the rider
+     is not travelling. This also repairs rows already carrying a stale time.
+  --------------------------------------------------------------- */
+  var rideWay = normRide_(d.ride || d.Ride || cur[col('Ride')]);
+  if (rideWay === 'in')  cur[col('Logout time')] = '';
+  if (rideWay === 'out') cur[col('Login time')] = '';
+
   put('Other timings', d.other || d['Other timings']);
-  put('Ride', d.ride || d.Ride);
+  put('Ride', rideLabel_(d.ride || d.Ride) || d.ride || d.Ride);
   put('Seater', d.seater || d.Seater);
   put('Week total', d.week || d['Week total']);
   put('Seat', d.seat || d.Seat);

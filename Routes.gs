@@ -134,6 +134,10 @@ function checkRouteMatch_(lead, leg, route, zones, lim) {
     var officeMatch = leadOffices.some(function (o) { return stops.indexOf(o) >= 0; });
 
     if (!homeMatch || !officeMatch) {
+      /* Names disagree - let the pins decide. */
+      if (typeof routeReachable_ === 'function' && routeReachable_(lead, leg, route)) {
+        return { ok: true, via: 'geometry' };
+      }
       return { ok: false, reason: 'route_mismatch' };
     }
     return { ok: true };
@@ -149,6 +153,9 @@ function checkRouteMatch_(lead, leg, route, zones, lim) {
     var homeMatchOut = leadHomesOut.some(function (h) { return stops.indexOf(h) >= 0; });
 
     if (!offMatch || !homeMatchOut) {
+      if (typeof routeReachable_ === 'function' && routeReachable_(lead, leg, route)) {
+        return { ok: true, via: 'geometry' };
+      }
       return { ok: false, reason: 'route_mismatch' };
     }
     return { ok: true };

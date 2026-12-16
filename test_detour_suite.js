@@ -784,6 +784,112 @@ ok('and the reason given is allocation, not status',
     ev2.length > 0 && ev2.every(g => !/-REV$/.test(String(g.routeId || g.route || ''))));
 })();
 
+/* ---------------------------------------------------------------
+   ZONE NAMES ARE ADVISORY, PINS DECIDE
+   Regression: one approved route (Uppal -> Hitech City) refused four paying
+   riders with route_mismatch purely because their zone NAMES were not on it -
+   Boduppal homes, Madhapur and Jubilee Hills offices - while their pins sat
+   1 to 3 km from the corridor. A rider genuinely far out must still be refused.
+--------------------------------------------------------------- */
+(function geometryBeatsZoneNames() {
+  const G = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  const U = [17.402509, 78.561256], HC = [17.450484, 78.379757];
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(G.ensure);
+  G.seed('Zones',[
+    {Zone:'Uppal',Type:'Pickup',Active:'Yes',Lat:U[0],Lng:U[1],RadiusKm:5},
+    {Zone:'Boduppal',Type:'Pickup',Active:'Yes',Lat:17.40289,Lng:78.5829,RadiusKm:5},
+    {Zone:'Ghatkesar',Type:'Pickup',Active:'Yes',Lat:17.4494,Lng:78.6853,RadiusKm:5},
+    {Zone:'Hitech City',Type:'Drop',Active:'Yes',Lat:HC[0],Lng:HC[1],RadiusKm:5},
+    {Zone:'Madhapur',Type:'Drop',Active:'Yes',Lat:17.440556,Lng:78.391111,RadiusKm:5},
+    {Zone:'Jubilee Hills',Type:'Drop',Active:'Yes',Lat:17.4319,Lng:78.4074,RadiusKm:5}]);
+  G.seed('Pricing',[{'Home zone':'Uppal','Office zone':'Hitech City','3 seater':290,'4 seater':240},
+                    {'Home zone':'Boduppal','Office zone':'Madhapur','3 seater':290,'4 seater':240}]);
+  /* The route names Uppal and Hitech City only - exactly the live sheet. */
+  G.seed('Routes',[{RouteID:'RT-GEO',Direction:'login',Status:'approved',PickupZones:'Uppal',
+    StartLat:U[0],StartLng:U[1],DistanceKm:29,DurationMin:70,ApprovedBy:'Owner'}]);
+  G.seed('RouteStops',[{RouteID:'RT-GEO',StopOrder:1,Zone:'Hitech City',Lat:HC[0],Lng:HC[1]}]);
+
+  const L = (ref,home,office,hp,op) => ({Ref:ref,Name:ref,Status:'verified',Seater:3,
+    WhatsApp:'9876500000', Home:home, Office:office, 'Home pin':hp, 'Office pin':op,
+    'Login time':'9:00 AM', 'Logout time':'6:30 PM',
+    'Other timings':'Reach office 9:00 AM on Mon to Fri', Created:'2026-12-10T04:00:00Z'});
+
+  G.seed('Leads',[
+    /* off-name but on-corridor */
+    L('GEO1','Boduppal \u00b7 Boduppal','X \u00b7 Madhapur','17.41390, 78.58440','17.44830, 78.39150'),
+    L('GEO2','Boduppal \u00b7 Boduppal','Y \u00b7 Madhapur','17.41380, 78.58430','17.44820, 78.39140'),
+    L('GEO3','Uppal \u00b7 Uppal','Z \u00b7 Jubilee Hills','17.40580, 78.55910','17.43603, 78.40847'),
+    /* genuinely far away - 13 km from the route start */
+    L('FAR1','Ghatkesar \u00b7 Ghatkesar','W \u00b7 Jubilee Hills','17.44940, 78.68530','17.43190, 78.40740')]);
+
+  const plan = G.get('poolPlan', {}) || {};
+  const seated = {};
+  (plan.groups||[]).forEach(g => (g.members||[]).forEach(m => { seated[m.ref] = (seated[m.ref]||0) + 1; }));
+  const why = {};
+  (plan.excluded||[]).forEach(e => { why[e.ref] = e.reason; });
+
+  ok('geometry: a Boduppal home not named on the route is still pooled', !!seated.GEO1);
+  ok('geometry: a Madhapur office not named as a stop is still pooled', !!seated.GEO2);
+  ok('geometry: a Jubilee Hills office 2 km off the stop is still pooled', !!seated.GEO3);
+  ok('geometry: a rider 13 km off the corridor is still refused', !seated.FAR1);
+  ok('geometry: and the refusal still reads route_mismatch', why.FAR1 === 'route_mismatch',
+     { reason: why.FAR1 });
+  /* Per-leg allocation: a morning seat must not block an evening seat. */
+  const legsFor = {};
+  (plan.groups||[]).forEach(g => (g.members||[]).forEach(m => {
+    (legsFor[m.ref] = legsFor[m.ref] || {})[g.leg] = true; }));
+  ok('per-leg allocation: an on-corridor rider gets both a morning and an evening seat',
+     !!(legsFor.GEO1 && legsFor.GEO1.login && legsFor.GEO1.logout), { legs: legsFor.GEO1 });
+  ok('nobody is seated twice on the same leg',
+     (plan.groups||[]).every(g => new Set((g.members||[]).map(m=>m.ref)).size === (g.members||[]).length));
+})();
+
+/* ---------------------------------------------------------------
+   ONE-WAY BOOKINGS CARRY ONE TIME
+   Regression: saveLead_'s put() only writes non-empty values, so a time entered
+   early in the multi-step registration could never be cleared. A rider who later
+   chose evening-only kept a stale Login time, and the sheet showed both a morning
+   and an evening time for a one-way booking.
+--------------------------------------------------------------- */
+(function oneWayTimes() {
+  const W = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(W.ensure);
+  W.seed('Leads', []);
+
+  const row = ref => (W.rows('Leads')||[]).filter(r => String(r['Ref']) === ref)[0] || {};
+
+  /* Step 1: the rider fills in a reach time while still choosing both ways. */
+  W.post({ ref:'OW1', name:'One Way', phone:'9876500001', reach:'9:00 AM', leave:'6:30 PM',
+           ride:'two', status:'filling' });
+  const both = row('OW1');
+  ok('one-way: a both-ways booking keeps the morning time',
+     String(both['Login time']||'').trim() === '9:00 AM');
+  ok('one-way: a both-ways booking keeps the evening time',
+     String(both['Logout time']||'').trim() === '6:30 PM');
+  ok('one-way: Ride reads as words, not the bare code',
+     String(both['Ride']||'') === 'Both ways', { stored: both['Ride'] });
+
+  /* Step 2: they switch to evening-only. The panel sends an empty reach. */
+  W.post({ ref:'OW1', reach:'', leave:'6:30 PM', ride:'out', status:'filling' });
+  const evening = row('OW1');
+  ok('one-way: switching to evening-only CLEARS the stale morning time',
+     String(evening['Login time']||'').trim() === '', { leftBehind: evening['Login time'] });
+  ok('one-way: the evening time survives', String(evening['Logout time']||'').trim() === '6:30 PM');
+  ok('one-way: Ride reads "Evening only"', String(evening['Ride']||'') === 'Evening only',
+     { stored: evening['Ride'] });
+
+  /* And the mirror case. */
+  W.post({ ref:'OW2', name:'Morning Only', phone:'9876500002', reach:'9:00 AM', leave:'6:30 PM',
+           ride:'two', status:'filling' });
+  W.post({ ref:'OW2', reach:'9:00 AM', leave:'', ride:'in', status:'filling' });
+  const morning = row('OW2');
+  ok('one-way: switching to morning-only clears the stale evening time',
+     String(morning['Logout time']||'').trim() === '', { leftBehind: morning['Logout time'] });
+  ok('one-way: the morning time survives', String(morning['Login time']||'').trim() === '9:00 AM');
+  ok('one-way: Ride reads "Morning only"', String(morning['Ride']||'') === 'Morning only',
+     { stored: morning['Ride'] });
+})();
+
 console.log('\n=============================================');
 console.log('DETOUR SUITE: ' + pass + ' / ' + (pass + fail) + ' PASSED');
 console.log('=============================================');

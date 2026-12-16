@@ -455,6 +455,40 @@ function seatCostOf_(startLL, members, cand, endLL) {
 }
 
 /* ---------------------------------------------------------------
+   IS THIS RIDER PHYSICALLY ON THIS ROUTE?
+
+   checkRouteMatch_ matches zone NAMES: the rider's home zone must be listed in
+   the route's PickupZones and their office zone must be one of its stops. With a
+   single approved route (Uppal -> Hitech City) that refused every rider living in
+   Boduppal or working in Madhapur or Jubilee Hills, with reason route_mismatch -
+   while they sat 1 to 3 km from the corridor, well inside the eligibility radius.
+   The route table, not the geography, was turning paying riders away.
+
+   Zone names are a label on a map; the pins are the fact. So when the names do not
+   line up, fall back to the same radius test the planner applies anyway. A rider
+   genuinely far from the corridor (Ghatkesar is 13 km from the Uppal start) still
+   fails it, and says so.
+--------------------------------------------------------------- */
+function routeReachable_(lead, leg, route) {
+  if (typeof pickupLLOf_ !== 'function' || typeof roadKm_ !== 'function') return false;
+
+  var startLL = pinLL_(Number(route['StartLat']) + ',' + Number(route['StartLng']));
+  var stopRows = route._stops || routeStopsOf_(String(route['RouteID']));
+  var pickLL = pickupLLOf_(lead, leg);
+  var dropLL = dropLLOf_(lead, leg);
+  if (!startLL || !pickLL || !dropLL || !stopRows.length) return false;
+
+  if (roadKm_(pickLL, startLL) > ELIGIBLE_KM_) return false;
+
+  var nearest = Infinity;
+  stopRows.forEach(function (st) {
+    var ll = pinLL_(Number(st.Lat) + ',' + Number(st.Lng));
+    if (ll) { var d = roadKm_(dropLL, ll); if (d < nearest) nearest = d; }
+  });
+  return isFinite(nearest) && nearest <= ELIGIBLE_KM_;
+}
+
+/* ---------------------------------------------------------------
    DERIVED RETURN ROUTES
 
    poolPlan_ only walks APPROVED routes, so a direction with no approved route
@@ -551,8 +585,12 @@ function poolPlan_(p) {
     if (pSt === 'closed' || pSt === 'dismissed' || pSt === 'inactive') return;
     try {
       var j = JSON.parse(String(pool['Riders'] || '{}'));
+      var pLeg = String(pool['Leg'] || 'login').toLowerCase();
       (j.members || []).forEach(function (m) {
-        if (m && m.ref) allocated[m.ref] = 'already_allocated';
+        /* Keyed by ref AND leg. Keyed by ref alone, a rider seated in the morning
+           pool was excluded from the evening plan too, so nobody with a morning
+           seat could ever be given an evening one. */
+        if (m && m.ref) allocated[m.ref + '|' + pLeg] = 'already_allocated';
       });
     } catch (e) {}
   });
@@ -561,8 +599,9 @@ function poolPlan_(p) {
     if (String(cab['Status']).toLowerCase() === 'dismissed') return;
     try {
       var rList = JSON.parse(String(cab['RidersJSON'] || '[]'));
+      var cLeg = String(cab['Leg'] || 'login').toLowerCase();
       rList.forEach(function (r) {
-        if (r && r.cus) allocated[r.cus] = 'already_allocated';
+        if (r && r.cus) allocated[r.cus + '|' + cLeg] = 'already_allocated';
       });
     } catch (e) {}
   });
@@ -628,10 +667,8 @@ function poolPlan_(p) {
       });
       return;
     }
-    if (allocated[ref]) {
-      excluded.push({ ref: ref, reason: 'already_allocated' });
-      return;
-    }
+    /* Allocation is per leg, and the leg is only known once we are walking a
+       route, so this check moved into the route loop below. */
     candidates.push(lead);
   });
 
@@ -659,6 +696,8 @@ function poolPlan_(p) {
     var matching = [];
     candidates.forEach(function (cand) {
       var ref = String(cand['Ref'] || '').trim();
+
+      if (allocated[ref + '|' + leg]) { note_(ref, 'already_allocated'); return; }
 
       var rm = checkRouteMatch_(cand, leg, route, zones, lim);
       if (!rm.ok) { note_(ref, rm.reason); return; }
@@ -991,15 +1030,14 @@ function createPool_(p) {
   try {
     var routes = rows_('Routes');
     var route = routes.filter(function (r) { return String(r['RouteID']) === routeId; })[0];
-    /* The planner can propose a pool on a derived return route, which has no row of
-       its own. Rebuild it from its parent rather than refusing a pool the panel just
+    /* The planner can propose a pool on a derived route (a reversed return leg or a
+       corridor), which has no row of its own. Rebuild the same derived set the planner
+       used and look the id up there, rather than refusing a pool the panel just
        offered. */
-    if (!route && /-REV$/.test(routeId)) {
-      var parentId = routeId.replace(/-REV$/, '');
-      var parent = routes.filter(function (r) {
-        return String(r['RouteID']) === parentId && String(r['Status']) === 'approved';
-      })[0];
-      if (parent) route = reverseRoute_(parent);
+    if (!route && /^RT-AUTO-|-REV$/.test(routeId)) {
+      var approved = routes.filter(function (r) { return String(r['Status']) === 'approved'; });
+      var derived = withDerivedRoutes_(approved, rows_('Leads'));
+      route = derived.filter(function (r) { return String(r['RouteID']) === routeId; })[0] || null;
     }
     if (!route || String(route['Status']) !== 'approved') {
       return { ok: false, error: 'The route for this pool is no longer approved' };
