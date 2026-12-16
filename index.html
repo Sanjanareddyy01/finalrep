@@ -6713,6 +6713,10 @@ function updateRiderFromStatus(j){
     /* Same screen, but the counts may have moved. */
     if(tabNow==='6c Pool forming' || tabNow==='7 Pool full' || tabNow==='8 Confirmed'){
       try{ poolSeatsFix(); }catch(e){}
+      /* The seat dots used to be the only thing refreshed here, so a seat filling
+         while the rider sat on the screen left the sentence frozen at the count it
+         had on arrival. */
+      if(tabNow==='6c Pool forming'){ try{ formingText(); }catch(e){} }
     }
     return;
   }
@@ -7203,47 +7207,54 @@ post['6 Filling up']=function(){
   // Ask the backend from here on, so the rider is told the moment the office puts them in a cab.
   try{ payPoll(); }catch(e){}
 };
-post['6c Pool forming']=function(){
-  poolSeatsFix();
-  /* Everything below comes from the sheet. Two different situations land on this
-     screen and they must not read the same way:
-       - seats still open      -> say how many, and roughly how long
-       - every seat taken, not yet approved -> say the office is checking it
-     The second is why this screen exists at all: the rider is NOT told their pool
-     is full until a person has accepted it, however the arithmetic looks. */
+function formingText(){
+  /* Re-rendered on every status refresh, not only on arrival. Two situations land
+     on this screen and must not read the same way:
+       seats still open      -> say how many, and roughly how long
+       all seats taken, not yet approved -> say the office is checking it
+     The second is why this screen exists: the rider is NOT told their pool is full
+     until a person has accepted it, however the arithmetic looks. */
   var p = riderPool(window.RIDER_STATUS);
   var lead = document.querySelector('#screen .fullhd .lead');
   var head = document.querySelector('#screen .fullhd .hh');
-  if(p && Number(p.seater)>0 && lead){
-    var taken = Number(p.seatsTaken||0);
-    var left  = (p.seatsLeft!=null) ? Number(p.seatsLeft) : Math.max(0, Number(p.seater)-taken);
+  if(!p || !(Number(p.seater)>0) || !lead) return;
 
-    if(left<=0){
-      /* Full on seats, waiting on a person. */
-      if(head) head.textContent = 'Every seat is taken';
-      lead.textContent = 'All ' + p.seater + ' seats on your route and timings are taken. '+
-        'Our team is checking the pool before confirming the cab. Nothing to pay yet.';
-    } else {
-      lead.textContent = 'You have a seat held on your route and timings. ' +
-        taken + ' of ' + p.seater + ' seats are filled' +
-        (left===1 ? ', one more rider and this cab runs. ' : ', ' + left + ' more riders and this cab runs. ') +
-        'Nothing to pay yet.';
-    }
+  var taken = Number(p.seatsTaken||0);
+  var left  = (p.seatsLeft!=null) ? Number(p.seatsLeft) : Math.max(0, Number(p.seater)-taken);
 
-    /* An estimate, and labelled as one. etaDays is extrapolated from how fast this
-       pool has actually filled, and the backend sends null when there is nothing to
-       extrapolate from — in which case the rider is told nothing rather than a
-       number somebody invented. */
-    var note = document.querySelector("#screen .note");
-    if(note && left>0 && p.etaDays!=null){
-      var d = Number(p.etaDays);
-      var when = d<=1 ? "about a day" : (d<=7 ? "about " + d + " days" : (d<=14 ? "a week or two" : "a few weeks"));
-      note.insertAdjacentHTML("beforebegin",
-        "<div class=\"note\" style=\"margin-bottom:8px\">At the rate this pool has been filling, the last " +
-        (left===1 ? "seat looks" : left + " seats look") + " likely to go in <b>" + when +
-        "</b>. That is an estimate from this pool so far, not a promise — inviting someone is the fastest way to shorten it.</div>");
-    }
+  if(left<=0){
+    if(head) head.textContent = 'Every seat is taken';
+    lead.textContent = 'All ' + p.seater + ' seats on your route and timings are taken. '+
+      'Our team is checking the pool before confirming the cab. Nothing to pay yet.';
+  } else {
+    if(head) head.textContent = 'Your pool is forming';
+    lead.textContent = 'You have a seat held on your route and timings. ' +
+      taken + ' of ' + p.seater + ' seats are filled' +
+      (left===1 ? ', one more rider and this cab runs. ' : ', ' + left + ' more riders and this cab runs. ') +
+      'Nothing to pay yet.';
   }
+
+  /* The estimate, replaced rather than appended, or a rider watching the screen
+     would collect one stale note per refresh. */
+  /* Guarded: a node can come back without a parent (and does in the test DOM), and
+     a crash here would take the whole status refresh down with it. */
+  var old = document.getElementById('cp-eta');
+  if(old && old.parentNode && old.parentNode.removeChild) old.parentNode.removeChild(old);
+  var note = document.querySelector('#screen .note');
+  if(note && note.insertAdjacentHTML && left>0 && p.etaDays!=null){
+    var d = Number(p.etaDays);
+    var when = d<=1 ? 'about a day' : (d<=7 ? 'about ' + d + ' days' : (d<=14 ? 'a week or two' : 'a few weeks'));
+    note.insertAdjacentHTML('beforebegin',
+      '<div class="note" id="cp-eta" style="margin-bottom:8px">At the rate this pool has been filling, the last ' +
+      (left===1 ? 'seat looks' : left + ' seats look') + ' likely to go in <b>' + when +
+      '</b>. That is an estimate from this pool so far, not a promise \u2014 inviting someone is the fastest way to shorten it.</div>');
+  }
+}
+window.formingText = formingText;
+
+post['6c Pool forming']=function(){
+  poolSeatsFix();
+  formingText();
   /* The evening-leg question, if the office has asked it. */
   try{
     var ob = legOfferBlock() || legOfferSaved();
