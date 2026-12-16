@@ -454,9 +454,87 @@ function seatCostOf_(startLL, members, cand, endLL) {
   return { km: km, chain: chain, credit: credit, cost: km + chain - credit };
 }
 
+/* ---------------------------------------------------------------
+   DERIVED RETURN ROUTES
+
+   poolPlan_ only walks APPROVED routes, so a direction with no approved route
+   produces no groups and no error: riders who booked that leg are simply absent,
+   with nothing to say why. In practice every rider here books both legs while the
+   admin has only ever created the morning route, so the entire evening side of the
+   business was invisible.
+
+   A commute's evening run is its morning run reversed - same two places, opposite
+   ends - so the return route is derivable rather than something to re-enter by hand.
+   This builds it in memory only: nothing is written to Routes or RouteStops, and a
+   real approved route the admin creates later takes precedence over the derived one.
+--------------------------------------------------------------- */
+function reverseRoute_(route) {
+  var stops = route._stops || routeStopsOf_(String(route['RouteID']));
+  if (!stops.length) return null;
+
+  var dir = String(route['Direction'] || 'login').toLowerCase();
+  var back = (dir === 'login') ? 'logout' : 'login';
+
+  /* The far end becomes the start; the old start becomes the only stop. */
+  var first = stops[0];
+  var startLat = Number(first.Lat), startLng = Number(first.Lng);
+  var endLat = Number(route['StartLat']), endLng = Number(route['StartLng']);
+  if (!isFinite(startLat) || !isFinite(startLng) || !isFinite(endLat) || !isFinite(endLng)) return null;
+
+  var originZones = stops.map(function (st) { return String(st['Zone'] || '').trim(); })
+                         .filter(function (z) { return z; });
+  var backStops = String(route['PickupZones'] || '').split('|')
+                    .map(function (z) { return z.trim(); })
+                    .filter(function (z) { return z; });
+  if (!originZones.length || !backStops.length) return null;
+
+  return {
+    RouteID: String(route['RouteID']) + '-REV',
+    Direction: back,
+    Status: 'approved',
+    PickupZones: originZones.join('|'),
+    StartLat: startLat,
+    StartLng: startLng,
+    _derived: true,
+    _derivedFrom: String(route['RouteID']),
+    _stops: backStops.map(function (z, i) {
+      return { Zone: z, Lat: endLat, Lng: endLng, StopOrder: i + 1 };
+    })
+  };
+}
+
+/* Which legs do these leads actually book? There is no point deriving a route for a
+   direction nobody has registered for. */
+function legsWanted_(leads) {
+  var want = { login: false, logout: false };
+  (leads || []).forEach(function (l) {
+    if (String(l['Login time'] || '').trim()) want.login = true;
+    if (String(l['Logout time'] || '').trim()) want.logout = true;
+  });
+  return want;
+}
+
+function withDerivedRoutes_(routes, leads) {
+  var want = legsWanted_(leads);
+  var have = {};
+  routes.forEach(function (r) { have[String(r['Direction'] || 'login').toLowerCase()] = true; });
+
+  var out = routes.slice();
+  ['login', 'logout'].forEach(function (leg) {
+    if (!want[leg] || have[leg]) return;
+    for (var i = 0; i < routes.length; i++) {
+      var rev = reverseRoute_(routes[i]);
+      if (rev && String(rev.Direction) === leg) { out.push(rev); break; }
+    }
+  });
+  return out;
+}
+
 function poolPlan_(p) {
   var leads = rows_('Leads');
   var routes = rows_('Routes').filter(function (r) { return String(r['Status']) === 'approved'; });
+  /* Derive the return route when riders book a leg that has no approved route. */
+  routes = withDerivedRoutes_(routes, leads);
   var zones = routeZoneLists_();
   var lim = routeLimits_();
 
@@ -562,7 +640,7 @@ function poolPlan_(p) {
   routes.forEach(function (route) {
     var routeId = String(route['RouteID']);
     var leg = String(route['Direction'] || 'login').toLowerCase();
-    var stops = routeStopsOf_(routeId);
+    var stops = route._stops || routeStopsOf_(routeId);
 
     /* ---- Stage 1: eligibility. "May this rider be considered for this route?"
        A hard radius, nothing more. It no longer decides who gets the seat. ---- */
@@ -913,6 +991,16 @@ function createPool_(p) {
   try {
     var routes = rows_('Routes');
     var route = routes.filter(function (r) { return String(r['RouteID']) === routeId; })[0];
+    /* The planner can propose a pool on a derived return route, which has no row of
+       its own. Rebuild it from its parent rather than refusing a pool the panel just
+       offered. */
+    if (!route && /-REV$/.test(routeId)) {
+      var parentId = routeId.replace(/-REV$/, '');
+      var parent = routes.filter(function (r) {
+        return String(r['RouteID']) === parentId && String(r['Status']) === 'approved';
+      })[0];
+      if (parent) route = reverseRoute_(parent);
+    }
     if (!route || String(route['Status']) !== 'approved') {
       return { ok: false, error: 'The route for this pool is no longer approved' };
     }
@@ -925,7 +1013,7 @@ function createPool_(p) {
 
     var zones = routeZoneLists_();
     var lim = routeLimits_();
-    var stops = routeStopsOf_(routeId);
+    var stops = route._stops || routeStopsOf_(routeId);
 
     // 2. Validate existing allocations inside the locked operation
     var inPools = {};

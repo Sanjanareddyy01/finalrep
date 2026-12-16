@@ -119,7 +119,9 @@ function routeLimits_() {
 function checkRouteMatch_(lead, leg, route, zones, lim) {
   if (!lead || !route) return { ok: false, reason: 'invalid_args' };
   var pz = String(route['PickupZones'] || '').split('|').map(function (s) { return s.trim().toLowerCase(); });
-  var stops = routeStopsOf_(String(route['RouteID'])).map(function (s) { return String(s['Zone'] || '').trim().toLowerCase(); });
+  /* A derived route carries its stops inline: it has no RouteStops rows to look up. */
+  var stopRows = route._stops || routeStopsOf_(String(route['RouteID']));
+  var stops = stopRows.map(function (s) { return String(s['Zone'] || '').trim().toLowerCase(); });
 
   if (leg === 'login') {
     var leadHomes = zonesForLead_(lead, 'pickup').map(function (z) { return z.toLowerCase(); });

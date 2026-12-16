@@ -4221,6 +4221,7 @@ function poolMatch(p){
   if(S.poolFill==='full'   && !e.grid.full) return false;
   if(S.poolFill==='part'   && (e.grid.full || !e.feasible)) return false;
   if(S.poolFill==='broken' && e.feasible) return false;
+  if(S.poolFill==='none') return false;   /* this view lists riders, not pools */
   if(S.poolQ){
     var q=S.poolQ.toLowerCase(), hit=(p.id+' '+p.area+' '+p.dest+' '+p.at).toLowerCase().indexOf(q)>=0;
     p.riders.forEach(function(r){ var c=cus(r.cus);
@@ -4253,7 +4254,28 @@ function SCRpool(){
       '<div class="note2" style="margin-top:6px">Built from the centres already in your Zones tab. '+
       'No Google Routes API key needed. Distance and duration are straight-line estimates, '+
       'labelled as such in the sheet.</div></div>';
-  } else if(liveOn() && liveRoutes.length){
+  }
+  /* A per-direction check. The warning above only fires at ZERO routes, so a sheet with
+     a morning route and no evening route said nothing at all - and every rider here books
+     both legs. The planner now derives the return route, so this reports that rather than
+     leaving the evening side unexplained. */
+  if(liveOn() && liveRoutes.length){
+    var dirsHave={}; liveRoutes.forEach(function(r){ dirsHave[String(r.dir||'').toLowerCase()]=true; });
+    var wantEve=0, wantMorn=0;
+    CUS.forEach(function(c){ if(c.legs){ if(c.legs.logout) wantEve++; if(c.legs.login) wantMorn++; } });
+    [['logout','evening','morning',wantEve],['login','morning','evening',wantMorn]].forEach(function(x){
+      if(!dirsHave[x[0]] && x[3] && dirsHave[x[0]==='logout'?'login':'logout']){
+        h+='<div class="why" style="margin-top:0">'+ic('route')+'<div><b>'+x[3]+' rider'+
+          (x[3]>1?'s have':' has')+' booked the '+x[1]+' leg, and you have no approved '+x[1]+
+          ' route.</b> The '+x[1]+' run is being derived by reversing your '+x[2]+
+          ' route - same two places, opposite ends - so these riders are pooled rather than '+
+          'silently dropped. Create a real '+x[1]+' route when its stops or timings differ.'+
+          '<div style="margin-top:8px"><button class="bt sm" data-mkroute="1">'+ic('route')+
+          'Create an '+x[1]+' route</button></div></div></div>';
+      }
+    });
+  }
+  if(liveOn() && liveRoutes.length){
     h+='<div class="why good" style="margin-top:0">'+ic('ok')+'<div><b>'+liveRoutes.length+
       ' approved route'+(liveRoutes.length>1?'s':'')+'.</b> '+
       liveRoutes.slice(0,4).map(function(r){ return esc(r.zones)+' ('+esc(r.dir)+')'; }).join(', ')+
@@ -8342,6 +8364,18 @@ paint();
    every entry, which is enough to keep a history in order.
    --------------------------------------------------------------- */
 var CLK = { d:'26 Oct', h:10, m:24 };
+/* The real wall clock, in the browser's own timezone. Use this for anything that
+   records when something ACTUALLY happened; nowStamp() below is the demo clock. */
+function realStamp(){
+  var d = new Date();
+  var hh = d.getHours(), ap = hh >= 12 ? 'PM' : 'AM';
+  var h12 = hh % 12; if (h12 === 0) h12 = 12;
+  var mm = d.getMinutes();
+  var MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  return d.getDate() + ' ' + MON[d.getMonth()] + ', ' + h12 + ':' + (mm < 10 ? '0' : '') + mm + ' ' + ap;
+}
+window.realStamp = realStamp;
+
 function nowStamp(){
   CLK.m++; if(CLK.m>59){ CLK.m=0; CLK.h++; }
   var ap=CLK.h>=12?'PM':'AM', hh=CLK.h>12?CLK.h-12:CLK.h;
@@ -8641,6 +8675,7 @@ POOLS.forEach(function(p){ if(!p.win){ var w=nextWeekWindow(); p.win=w.start+' �
 S.poolSort = 'score';
 S.pmenu    = '';          /* which three-dot menu is open */
 S.rtab     = {};          /* per-pool tab */
+S.pcOpen   = '';          /* which pool card is expanded */
 S.rowOpen  = '';          /* 'P001|CUS002' : replacement list open inline */
 S.flow     = null;        /* the add / swap / dismiss flow */
 
@@ -8799,10 +8834,12 @@ SCRpool = function(){
   h+='<div class="tiles">'+
     tile('full','ok',   nFull,'Full pools','every seat, every weekday')+
     tile('part','clock',nPart,'Partial pools','at least one weekday short')+
-    tile(null,'usr',    waiting,'Seat-days short','empty seat-days still to fill')+
+    tile('part','usr',  waiting,'Seat-days short','empty seat-days still to fill')+
     tile('repool','rebook',nRe,'Need re-pooling','full but weak, or back from rebooking')+
-    tile(null,'warn',   unpooled,'Unassigned legs','riders with no pool at all')+
+    tile('none','warn', unpooled,'Unassigned legs','riders with no pool at all')+
     '</div>';
+
+  if(S.poolFill==='none') h+=unpooledPanel();
 
   /* ---- filters ---- */
   var areas=[]; POOLS.forEach(function(p){ if(areas.indexOf(p.area)<0) areas.push(p.area); });
@@ -8849,6 +8886,50 @@ SCRpool = function(){
     'are matched separately — and it is full only when every seat is taken on every weekday.',
     '<button class="bt gh" data-nav="help">'+ic('info')+'How it works</button>'));
 };
+/* ---------------------------------------------------------------
+   REGISTRATIONS WITH NO POOL
+
+   The Pooling tab only ever listed POOLS, so a registration that had not been
+   pooled appeared nowhere: the tile counted it and there was no way to see who it
+   was. This lists them by name with the reason, straight in the tab.
+--------------------------------------------------------------- */
+function unpooledPanel(){
+  var rows=[];
+  CUS.forEach(function(c){
+    ['login','logout'].forEach(function(k){
+      if(c.legs && c.legs[k] && !c.legs[k].pool){
+        rows.push({ name:c.nm||c.ref||'(unnamed)', ref:c.ref||'', leg:k,
+                    time:(c.legs[k].time||''), area:(c.area||c.home||'') });
+      }
+    });
+  });
+  if(!rows.length){
+    return '<div class="why good">'+ic('ok')+'<div><b>Every registered leg is in a pool.</b></div></div>';
+  }
+  /* Anything the server could not consider at all, with its reason. */
+  var skip=((S.srv&&S.srv.plan&&S.srv.plan.skipped)||[]);
+  var why={}; skip.forEach(function(x){ why[String(x.ref)]=x; });
+
+  var h='<div class="ovl"><b>'+rows.length+' registered leg'+(rows.length>1?'s are':' is')+
+        ' not in a pool yet.</b> Every registration is listed here, pooled or not.'+
+        '<table class="tb" style="margin-top:8px"><thead><tr><th>Rider</th><th>Leg</th>'+
+        '<th>Time</th><th>From</th><th>Why not pooled</th></tr></thead><tbody>';
+  rows.slice(0,60).forEach(function(r){
+    var w=why[r.ref], reason;
+    if(w && w.reason==='status_not_poolable'){
+      reason='<span class="tag">registration is at &ldquo;'+esc(w.status)+'&rdquo;</span> '+
+             '<i class="note2">poolable once it reaches '+esc(w.poolableWhen||'')+'</i>';
+    } else if(w){ reason='<span class="tag">'+esc(w.reason)+'</span>'; }
+    else { reason='<i class="note2">waiting for a match on this leg</i>'; }
+    h+='<tr><td><b>'+esc(r.name)+'</b><br><i class="note2">'+esc(r.ref)+'</i></td>'+
+       '<td>'+(r.leg==='login'?'Morning':'Evening')+'</td><td>'+esc(r.time)+'</td>'+
+       '<td>'+esc(r.area)+'</td><td>'+reason+'</td></tr>';
+  });
+  h+='</tbody></table>';
+  if(rows.length>60) h+='<div class="note2">and '+(rows.length-60)+' more</div>';
+  return h+'</div>';
+}
+
 function tile(k,icon,num,lbl,sub){
   return '<button class="tl'+(k&&S.poolFill===k?' on':'')+' t-'+icon+'"'+(k?' data-pfill="'+k+'"':'')+'>'+
     '<span class="tlic">'+ic(icon)+'</span>'+
@@ -8871,7 +8952,7 @@ function riderStatus(p,r){
 
 function poolCard2(p,e,st){
   /* the board never expands any more — a row is a door to the cab's own page */
-  var open=false, g=e.grid, tab=S.rtab[p.id]||'riders';
+  var open=(S.pcOpen===p.id), g=e.grid, tab=S.rtab[p.id]||'riders';
   var gd=gapDays(g), ps=payState(p);
   var h='<div class="pc2'+(open?' open':'')+' s-'+st.k+'">'+
     '<div class="pc2head" data-ptog="'+p.id+'">'+
@@ -8899,7 +8980,8 @@ function poolCard2(p,e,st){
           ((g.cells-g.filled)>1?'s':'')+' short</span>':'')+
         '<span class="score '+(e.feasible?band(e.score):'none')+'">'+e.score+'/100</span>'+
         (e.feasible?'':'<span class="tag red dot">breaks '+e.reasons.length+'</span>')+
-        '<button class="chev open">'+ic('chev')+'</button></div></div>';
+        '<button class="chev'+(open?' open':'')+'" data-pcopen="'+p.id+'" '+
+          'title="'+(open?'Close':'Open')+' this pool">'+ic('chev')+'</button></div></div>';
   if(!open) return h+'</div>';
 
   /* ------- tabs row ------- */
@@ -10067,7 +10149,7 @@ function payFlow(f){
 
 /* --------------------------- the handler --------------------------- */
 document.addEventListener('click',function(ev){
-  var t=ev.target.closest('[data-rtab],[data-pmenu],[data-pm],[data-addflow],[data-swapflow],'+
+  var t=ev.target.closest('[data-pcopen],[data-rtab],[data-pmenu],[data-pm],[data-addflow],[data-swapflow],'+
     '[data-handflow],[data-dismiss],[data-notify],[data-repool],[data-repoolnow],[data-repl],'+
     '[data-benchall],[data-swprev],[data-fpick],[data-fout],[data-fin],[data-fnext],[data-fback],'+
     '[data-fdo],[data-rfdone],[data-rffail],[data-rfretry],[data-sentmark],[data-solo],'+
@@ -10088,7 +10170,9 @@ document.addEventListener('click',function(ev){
   }
 
   /* ---------------- card furniture ---------------- */
-  if(d.rtab){ var a=d.rtab.split('|'); S.rtab[a[0]]=a[1]; S.pmenu=''; paint(); return; }
+  if(d.pcopen){ S.pcOpen = S.pcOpen===d.pcopen ? '' : d.pcopen; S.pmenu=''; paint(); return; }
+  /* a tab click on a closed card opens it, otherwise the click looks broken */
+  if(d.rtab){ var a=d.rtab.split('|'); S.rtab[a[0]]=a[1]; S.pcOpen=a[0]; S.pmenu=''; paint(); return; }
   if(d.pmenu!==undefined){ S.pmenu = S.pmenu===d.pmenu ? '' : d.pmenu; paint(); return; }
   if(d.repl){ S.rowOpen = S.rowOpen===d.repl ? '' : d.repl; S.benchAll=false; paint(); return; }
   if(d.benchall!==undefined){ S.benchAll=!S.benchAll; paint(); return; }
@@ -14786,7 +14870,9 @@ function pullSheet(quiet){
     } else {
       LIVE.err = '';
       LIVE.data = d;
-      LIVE.at = nowStamp();
+      /* A real pull, stamped with the real time. This used to call the demo clock,
+         so the panel reported every live sync as having happened on 26 October. */
+      LIVE.at = realStamp();
       remember();
       /* Reading the reply and drawing it are separate failures and must be reported
          separately. They used to share one try-less block inside this .then: a throw
