@@ -4582,7 +4582,7 @@ function mapTab(p,e){
 /* ---- the route, drawn to scale. No tiles, no key, nothing to load. ---- */
 function routeSvg(p,e){
   var st=e.stops||stopsOf(p), venue=LL(p.venue);
-  var path=e.path||pathOf(st,venue,p.leg);
+  var path=e.path||pathOfPool(p);   /* pathOf() never existed; pathOfPool is the real one */
   var W=760,H=250,PAD=52;
   var lats=path.map(function(x){return x.ll[0];}), lngs=path.map(function(x){return x.ll[1];});
   var la0=Math.min.apply(null,lats), la1=Math.max.apply(null,lats);
@@ -9120,6 +9120,48 @@ function poolMenu(p,e,st){
   return '<div class="pmenu" data-stop="1">'+it.map(function(x){
     return '<button data-pm="'+x[0]+'|'+p.id+'">'+ic(x[1])+'<span><b>'+x[2]+'</b><i>'+x[3]+'</i></span></button>';
   }).join('')+'</div>';
+}
+
+/* ---------------------------------------------------------------
+   THREE FUNCTIONS THAT WERE CALLED BUT NEVER DEFINED
+
+   histTab2 called refundsFor() and the pooling board called
+   dismissProgress(). Neither existed, so rendering threw a ReferenceError
+   that paint() swallowed: the Actions & history tab silently refused to
+   open and the tab stayed on Riders with no error anywhere. The dismissal
+   banner would have taken the whole Pooling tab down the moment a pool
+   entered the dismissing state.
+--------------------------------------------------------------- */
+
+/* There is no refund ledger in this panel - the refunds sub-view is redirected
+   to 'status' - because refunds are handled against the cab in New Cabs. Return
+   an empty list rather than inventing rows: histTab2 already guards on length,
+   and the tab carries a link through to the cab where the money lives. */
+function refundsFor(poolId){
+  if(typeof CABS==='undefined' || !poolId) return [];
+  var out=[];
+  (CABS||[]).forEach(function(c){
+    if(String(c.pool)!==String(poolId)) return;
+    (c.refunds||[]).forEach(function(r){
+      out.push({ id:r.id||'', nm:r.nm||r.name||'', amount:Number(r.amount)||0,
+                 st:String(r.st||r.state||'queued'), at:r.at||'', by:r.by||'' });
+    });
+  });
+  return out;
+}
+
+/* How far a dismissal has got. Counted from the riders on the pool and the
+   refund rows that exist for its cab, so the banner degrades to "0 of N" rather
+   than throwing when no refund ledger is present. */
+function dismissProgress(p){
+  var all=(p && p.riders) ? p.riders.slice() : [];
+  var rs=refundsFor(p && p.id);
+  var done=0, failed=0;
+  rs.forEach(function(r){
+    if(r.st==='done') done++;
+    else if(r.st==='failed') failed++;
+  });
+  return { all:all, done:done, failed:failed, pending:Math.max(0, all.length-done-failed) };
 }
 
 /* ----------------------- actions and history ----------------------- */
