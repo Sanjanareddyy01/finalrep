@@ -2544,6 +2544,14 @@ function gapDays(g){
        p.venue is the office end, whichever leg it is. ---- */
 /* ---- the two ends of a pool. r.stop is the rider's home-side stop;
        their office building is the other end. ---- */
+/* Where a rider actually is. The map pin they gave at registration comes first;
+   the label table is only a fallback. LL() on its own ends at [17.42,78.50], a
+   point in the middle of Hyderabad, so an unresolvable label used to read as a
+   real position and quietly flattened every distance measured from it. */
+function riderHomeLL(r){ var c=cus(r&&r.cus); return placeLL(r&&r.stop, c&&c.homePin); }
+function riderOffLL(c){ return placeLL(c&&c.office, c&&c.officePin); }
+function cusHomeLL(c){ return placeLL(c&&c.home, c&&c.homePin); }
+
 function endsOf(p){
   var homes={}, offs={};
   p.riders.forEach(function(r){
@@ -2735,8 +2743,12 @@ function evalPool(p){
   var worst=0, worstWho='', maxAlone=0;
   p.riders.forEach(function(r){
     var c=cus(r.cus); if(!c) return;
-    var from = p.leg==='login' ? LL(r.stop) : LL(c.office);
-    var to   = p.leg==='login' ? LL(c.office) : LL(r.stop);
+    /* Pins first, exactly as endsOf() does. Measuring this with LL() alone sent
+       every unresolvable label to the same default point, which made the rider's
+       own journey zero km, maxAlone zero, and the whole distance term zero. */
+    var myHome = placeLL(r.stop, c.homePin), myOff = placeLL(c.office, c.officePin);
+    var from = p.leg==='login' ? myHome : myOff;
+    var to   = p.leg==='login' ? myOff  : myHome;
     var alone=road(hav(from,to));
     if(alone>maxAlone) maxAlone=alone;
     var i=-1,j=-1;
@@ -2967,9 +2979,9 @@ function candidates(p){
     var after=seat?evalPool(cp):null;
     var helps=leg.days.filter(function(d){ return gd.indexOf(d)>=0; });
     var ch=chainCost(c.id,p.leg);
-    var anchor = LL(c.home);
+    var anchor = cusHomeLL(c);
     var near=1e9;
-    p.riders.forEach(function(r){ var d=road(hav(LL(r.stop),anchor)); if(d<near) near=d; });
+    p.riders.forEach(function(r){ var d=road(hav(riderHomeLL(r),anchor)); if(d<near) near=d; });
     if(!p.riders.length) near=0;
     out.push({
       c:c, band:fb.band, why:fb.why, seat:seat, after:after, helps:helps, chain:ch,
@@ -3108,7 +3120,7 @@ function autoPool(cId,leg){
   var peers=CUS.filter(function(x){ var xl=x.legs[leg];
     return x.id!==cId && xl && xl.days.length && !xl.pool && x.seater===c.seater &&
       xl.at===l.at && offArea(x.office)===offArea(c.office) &&
-      road(hav(LL(x.home),LL(c.home)))<=LIM.home; }).length;
+      road(hav(cusHomeLL(x),cusHomeLL(c)))<=LIM.home; }).length;
   return {ok:true,pool:id,made:true,
     why:'Nothing existing fits their '+l.at+' '+LEGS[leg].nm.toLowerCase()+' on a '+c.seater+
       '-seater to '+offArea(c.office)+', so '+id+' was opened for them. '+
@@ -3165,7 +3177,7 @@ function potentialCab(cId,leg){
     if(p.riders.length && !evalPool(p).feasible) return;   /* never offer a blocked pool */
     var g=grid(p); if(!g.gaps.length) return;
     var near=1e9;
-    p.riders.forEach(function(r){ var d=road(hav(LL(r.stop),LL(c.home))); if(d<near) near=d; });
+    p.riders.forEach(function(r){ var d=road(hav(riderHomeLL(r),cusHomeLL(c))); if(d<near) near=d; });
     if(!p.riders.length) near=0;
     if(near>LIM.home) return;
     var helps=l.days.filter(function(d){ return gapDays(g).indexOf(d)>=0; });
@@ -3183,7 +3195,7 @@ function potentialCab(cId,leg){
     var xl=x.legs[leg];
     return x.id!==cId && xl && xl.days.length && !xl.pool &&
       x.seater===c.seater && offArea(x.office)===offArea(c.office) &&
-      road(hav(LL(x.home),LL(c.home)))<=LIM.home;
+      road(hav(cusHomeLL(x),cusHomeLL(c)))<=LIM.home;
   });
   return {kind:'none',peers:peers.length,
     why:peers.length
@@ -3205,7 +3217,7 @@ function easiestSlot(cId,leg){
     if(p.riders.length && !evalPool(p).feasible) return;
     var g=grid(p); if(!g.gaps.length) return;
     var near=1e9;
-    p.riders.forEach(function(r){ var d=road(hav(LL(r.stop),LL(c.home))); if(d<near) near=d; });
+    p.riders.forEach(function(r){ var d=road(hav(riderHomeLL(r),cusHomeLL(c))); if(d<near) near=d; });
     if(!p.riders.length) near=0;
     if(near>LIM.home) return;
     var helps=l.days.filter(function(d){ return gapDays(g).indexOf(d)>=0; });
@@ -3218,7 +3230,7 @@ function easiestSlot(cId,leg){
     if(x.id===cId||!xl||!xl.days.length||xl.pool) return;
     if(offArea(x.office)!==offArea(c.office)) return;
     if(x.seater!==c.seater) return;
-    if(road(hav(LL(x.home),LL(c.home)))>LIM.home) return;
+    if(road(hav(cusHomeLL(x),cusHomeLL(c)))>LIM.home) return;
     var e=byTime[xl.at]=byTime[xl.at]||{at:xl.at,pools:[],seats:0,helps:0,near:0};
     e.waiting=(e.waiting||0)+1;
   });
@@ -3336,7 +3348,7 @@ function lagging(){
 function altSlots(cId,leg){
   var c=cus(cId); if(!c) return [];
   var mine=c.legs[leg]; if(!mine) return [];
-  var home=LL(c.home), office=LL(c.office), out=[];
+  var home=cusHomeLL(c), office=riderOffLL(c), out=[];
   POOLS.forEach(function(p){
     if(p.leg!==leg) return;
     if(mine.pool===p.id) return;
@@ -3345,7 +3357,7 @@ function altSlots(cId,leg){
     if(!g.gaps.length) return;
     var anchor = leg==='login' ? home : office;
     var near = 1e9;
-    p.riders.forEach(function(r){ var d=road(hav(LL(r.stop),anchor)); if(d<near) near=d; });
+    p.riders.forEach(function(r){ var d=road(hav(riderHomeLL(r),anchor)); if(d<near) near=d; });
     if(near>LIM.home) return;
     var covers = mine.days.every(function(d){ return gapDays(g).indexOf(d)>=0; });
     out.push({pool:p.id,at:p.at,near:near,gaps:g.gaps.length,covers:covers,
@@ -10550,7 +10562,7 @@ function nearRoute(p,place){
   var best=99;
   p.riders.forEach(function(r){
     var c=cus(r.cus); if(!c) return;
-    var d=road(hav(LL(place),LL(c.home)));
+    var d=road(hav(LL(place),cusHomeLL(c)));
     if(d<best) best=d;
   });
   return p.riders.length?best:0;
@@ -12291,7 +12303,7 @@ function stopsTab(p,e){
       '<th>Extra</th></tr></thead><tbody>';
     p.riders.forEach(function(r){
       var c=cus(r.cus); if(!c) return;
-      var from=p.leg==='login'?LL(r.stop):LL(c.office), to=p.leg==='login'?LL(c.office):LL(r.stop);
+      var from=p.leg==='login'?riderHomeLL(r):riderOffLL(c), to=p.leg==='login'?riderOffLL(c):riderHomeLL(r);
       var alone=road(hav(from,to));
       var i=-1,j=-1;
       for(var k=0;k<path.length;k++){
