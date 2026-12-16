@@ -266,6 +266,118 @@ function needsBothLegs_(lead) {
   return !!(inT && outT);
 }
 
+/* ============================================================================
+   THE POOL SCORE  —  one definition, computed where the data is
+
+   The admin panel has always shown a 0-100 score for a pool. The planner chose
+   riders by marginal km. Those were two different calculations that never met,
+   so the panel could show a number the server had no part in and the two could
+   disagree about the same cab.
+
+   The score now lives here, beside the selection that produces the pool, and the
+   panel displays what the server returns. Same three terms the panel used, same
+   weights, same curves:
+
+     distance  50   how far the shared cab runs against the longest solo journey
+     coverage  30   how much of the seat x weekday grid is filled
+     round     20   how little unfinished work this cab leaves elsewhere
+
+   Selection cost and this score answer different questions on purpose. Cost
+   ranks ONE rider against another for the next seat; the score rates the whole
+   finished cab. They are consistent because both are built from the same path
+   arithmetic and the same leg facts.
+   ========================================================================= */
+
+/* Full marks at a factor of 1.0, zero by this factor. A cab covering twice the
+   longest single rider's own journey is where pooling stops being worth it. */
+var DIST_FLOOR_ = 2.0;
+var SCORE_W_ = { dist: 50, cover: 30, round: 20 };
+
+/**
+ * How settled a rider's OTHER leg is, 0 to 1. Mirrors the panel's tiers so the
+ * two cannot grade the same rider differently.
+ *   one way, nothing else owed                 1
+ *   other leg already a full pool or a cab     1
+ *   other leg exists, same time, partly filled 0.30 to 0.70
+ *   other leg exists, different time           0.15 to 0.40
+ *   both legs booked, nothing holding the other 0.05
+ */
+function settleOf_(cand, thisTime) {
+  if (!cand.bothLegs) return 1;
+  var other = cand.otherLeg;
+  if (!other) return 0.05;
+  if (other.full) return 1;
+  var cov = isFinite(other.cov) ? Math.max(0, Math.min(1, other.cov)) : 0;
+  var aligned = String(other.time || '') === String(thisTime || '');
+  return aligned ? 0.30 + 0.40 * cov : 0.15 + 0.25 * cov;
+}
+
+/**
+ * Scores a finished pool out of 100.
+ *
+ * @param {Array}  seated   the riders in the cab, each with ll and lead
+ * @param {Object} grid     seat|day map, for coverage
+ * @param {number} seater   seats in the cab
+ * @param {Array}  startLL  route start
+ * @param {Array}  endLL    final drop
+ * @param {string} time     this pool's departure time
+ * @return {{score:number, parts:Object, factor:number|null, reasons:Array}}
+ */
+function poolScore_(seated, grid, seater, startLL, endLL, time, leg) {
+  var out = { parts: { dist: 0, cover: 0, round: 0 }, reasons: [], factor: null };
+
+  if (!seated.length) {
+    out.score = 0;
+    out.reasons.push('Nobody in it yet.');
+    return out;
+  }
+
+  /* --- distance: the cab's run against the longest solo journey in it --- */
+  var path = pathKm_(startLL, seated, endLL);
+  var maxAlone = 0;
+  seated.forEach(function (c) {
+    var from = leg === 'logout' ? c.dropLL : c.ll;
+    var to   = leg === 'logout' ? c.ll     : c.dropLL;
+    var solo = roadKm_(from, to);
+    if (solo > maxAlone) maxAlone = solo;
+  });
+
+  if (maxAlone > 0) {
+    out.factor = path.km / maxAlone;
+    var share = 1 - (out.factor - 1) / (DIST_FLOOR_ - 1);
+    out.parts.dist = Math.round(SCORE_W_.dist * Math.max(0, Math.min(1, share)));
+  } else {
+    /* No usable geometry. Scoring this zero would read as "a terrible route"
+       when it means "we cannot measure the route". */
+    out.reasons.push('No usable pickup coordinates, so the detour cannot be measured.');
+  }
+
+  /* --- coverage: how much of the seat x weekday grid is filled --- */
+  var cells = seater * POOL_DAYS.length;
+  var filled = Object.keys(grid).length;
+  out.parts.cover = cells > 0 ? Math.round(SCORE_W_.cover * (filled / cells)) : 0;
+  if (cells > 0 && filled < cells) {
+    out.reasons.push(filled + ' of ' + cells + ' seat-days filled.');
+  }
+
+  /* --- round trip: what this cab still owes elsewhere --- */
+  var settleSum = 0;
+  seated.forEach(function (c) { settleSum += settleOf_(c, time); });
+  out.parts.round = Math.round(SCORE_W_.round * (settleSum / seated.length));
+
+  var owing = seated.filter(function (c) { return c.bothLegs && settleOf_(c, time) < 0.5; });
+  if (owing.length) {
+    out.reasons.push(owing.length + ' rider' + (owing.length === 1 ? '' : 's') +
+      ' still owe a second leg that nothing is holding.');
+  }
+
+  out.score = out.parts.dist + out.parts.cover + out.parts.round;
+  /* A score sits next to a decision somebody is about to make. It never leaves
+     here as NaN. */
+  if (!isFinite(out.score)) out.score = 0;
+  return out;
+}
+
 /* ----------------------------------------------------------------------------
    REFERRALS
 
@@ -362,22 +474,37 @@ function poolPlan_(p) {
      who is genuinely holding a cab up from one whose evening seat is already
      sorted — only the first is worth putting the three options to. */
   var legSettled = {};
-  function markLeg_(ref, lg) {
+  function markLeg_(ref, lg, info) {
     if (!ref) return;
     var k = String(ref);
     if (!legSettled[k]) legSettled[k] = {};
-    legSettled[k][String(lg || 'login').toLowerCase()] = true;
+    legSettled[k][String(lg || 'login').toLowerCase()] = info || { full: false, time: '', cov: 0 };
   }
   rows_('Pools').forEach(function (pool) {
     var pSt = String(pool['Status']).toLowerCase();
     if (pSt === 'dismissed' || pSt === 'inactive') return;
     var j; try { j = JSON.parse(String(pool['Riders'] || '{}')); } catch (e) { return; }
-    (j.members || []).forEach(function (m) { if (m && m.ref) markLeg_(m.ref, j.leg || pool['Leg']); });
+    var seatsUsed = {}, dayCells = {};
+    (j.members || []).forEach(function (m) {
+      if (!m) return;
+      if (m.seat) seatsUsed[m.seat] = true;
+      (m.days || []).forEach(function (d) { dayCells[m.seat + '|' + d] = true; });
+    });
+    var pSeater = Number(pool['Seater']) || 0;
+    var cells = pSeater * POOL_DAYS.length;
+    var info = {
+      full: cells > 0 && Object.keys(dayCells).length >= cells,
+      time: String(j.time || pool['Login time'] || ''),
+      cov: cells > 0 ? Object.keys(dayCells).length / cells : 0
+    };
+    (j.members || []).forEach(function (m) { if (m && m.ref) markLeg_(m.ref, j.leg || pool['Leg'], info); });
   });
   rows_('Cabs').forEach(function (cab) {
     if (String(cab['Status']).toLowerCase() === 'dismissed') return;
     var rl; try { rl = JSON.parse(String(cab['RidersJSON'] || '[]')); } catch (e) { return; }
-    (rl || []).forEach(function (r) { if (r && r.cus) markLeg_(r.cus, cab['Leg']); });
+    (rl || []).forEach(function (r) {
+      if (r && r.cus) markLeg_(r.cus, cab['Leg'], { full: true, time: String(cab['Time'] || ''), cov: 1 });
+    });
   });
 
   var excluded = [];
@@ -479,6 +606,7 @@ function poolPlan_(p) {
         stopKm: stopKm,
         bothLegs: needsBothLegs_(cand),
         refBy: referrerOf_(cand),
+        otherLeg: (legSettled[String(ref)] || {})[leg === 'login' ? 'logout' : 'login'] || null,
         otherLegSettled: !!(legSettled[String(ref)] || {})[leg === 'login' ? 'logout' : 'login'],
         legChoice: String(cand['Leg choice'] || '').trim().toLowerCase(),
         legOffered: !!String(cand['Leg offer'] || '').trim()
@@ -632,6 +760,9 @@ function poolPlan_(p) {
 
         var path = pathKm_(startLL, seated, endLL);
         var covered = Object.keys(grid).length;
+        /* The same 0-100 the panel used to compute on its own. Computed here, beside
+           the selection that produced the pool, so one number is shown everywhere. */
+        var sc = poolScore_(seated, grid, seater, startLL, endLL, time, leg);
 
         groups.push({
           routeId: routeId,
@@ -641,6 +772,13 @@ function poolPlan_(p) {
           /* Which cab of this time slot, so the panel can say "cab 2 of 3" rather
              than showing three pools that look identical. */
           cabNo: cabNo,
+          /* Out of 100: distance 50, week coverage 30, round trip 20. */
+          score: sc.score,
+          scoreParts: sc.parts,
+          /* How far the cab runs against the longest solo journey in it. 1.0 means
+             the cab is no longer than that rider would have travelled alone. */
+          detourFactor: sc.factor == null ? null : Math.round(sc.factor * 100) / 100,
+          scoreNotes: sc.reasons,
           members: members,
           full: covered === (seater * POOL_DAYS.length),
           /* SEATS, not riders. Day-sharing is the whole point of the packing above:
@@ -697,6 +835,10 @@ function poolPlan_(p) {
       });
     }
   });
+
+  /* Best first. With several cabs in a slot the admin should read down from the one
+     most worth running, not in the order the buckets happened to be walked. */
+  groups.sort(function (a, b) { return (b.score || 0) - (a.score || 0); });
 
   /* A rider who failed to match one route but was pooled on another must NOT appear
      in the excluded list. Exclusions are recorded per route as the routes are walked,
