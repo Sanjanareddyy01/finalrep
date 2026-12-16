@@ -890,6 +890,68 @@ ok('and the reason given is allocation, not status',
      { stored: morning['Ride'] });
 })();
 
+/* ---------------------------------------------------------------
+   A ONE-WAY RIDER IS NEVER GIVEN THE OTHER LEG
+   Regression: the planner offered a seat to anyone who fitted a route
+   geographically, without asking whether they had booked that leg. A DROP ONLY
+   rider was placed in an evening cab, timed from their morning phrase.
+--------------------------------------------------------------- */
+(function legNotBooked() {
+  const B = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  const U = [17.402509, 78.561256], HC = [17.450484, 78.379757];
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(B.ensure);
+  B.seed('Zones',[{Zone:'Uppal',Type:'Pickup',Active:'Yes',Lat:U[0],Lng:U[1],RadiusKm:5},
+                  {Zone:'Hitech City',Type:'Drop',Active:'Yes',Lat:HC[0],Lng:HC[1],RadiusKm:5}]);
+  B.seed('Pricing',[{'Home zone':'Uppal','Office zone':'Hitech City','3 seater':290,'4 seater':240}]);
+  B.seed('Routes',[
+    {RouteID:'RT-M',Direction:'login',Status:'approved',PickupZones:'Uppal',
+      StartLat:U[0],StartLng:U[1],DistanceKm:29,DurationMin:70,ApprovedBy:'Owner'},
+    {RouteID:'RT-E',Direction:'logout',Status:'approved',PickupZones:'Hitech City',
+      StartLat:HC[0],StartLng:HC[1],DistanceKm:29,DurationMin:70,ApprovedBy:'Owner'}]);
+  B.seed('RouteStops',[{RouteID:'RT-M',StopOrder:1,Zone:'Hitech City',Lat:HC[0],Lng:HC[1]},
+                       {RouteID:'RT-E',StopOrder:1,Zone:'Uppal',Lat:U[0],Lng:U[1]}]);
+
+  const L = (ref,login,logout,ride) => ({Ref:ref,Name:ref,Status:'verified',Seater:3,
+    WhatsApp:'9876500000', Home:'Uppal \u00b7 Uppal', Office:'Acme \u00b7 Hitech City',
+    'Home pin':'17.42000, 78.55000','Office pin':'17.44830, 78.39150',
+    'Login time':login,'Logout time':logout, Ride:ride,
+    'Other timings':'Reach office 9:00 AM on Mon to Fri', Created:'2026-12-10T04:00:00Z'});
+
+  B.seed('Leads',[
+    L('DROP1','9:00 AM','','in'), L('DROP2','9:00 AM','','in'), L('DROP3','9:00 AM','','in'),
+    L('PICK1','','6:30 PM','out'), L('PICK2','','6:30 PM','out'), L('PICK3','','6:30 PM','out'),
+    L('BOTH1','9:00 AM','6:30 PM','two')]);
+
+  const plan = B.get('poolPlan', {}) || {};
+  const legsOf = {};
+  (plan.groups||[]).forEach(g => (g.members||[]).forEach(m => {
+    (legsOf[m.ref] = legsOf[m.ref] || {})[g.leg] = true; }));
+
+  ok('leg booked: a DROP ONLY rider gets a morning seat', !!(legsOf.DROP1 && legsOf.DROP1.login));
+  ok('leg booked: a DROP ONLY rider is NOT put in an evening cab',
+     !(legsOf.DROP1 && legsOf.DROP1.logout), { got: legsOf.DROP1 });
+  ok('leg booked: a PICKUP ONLY rider gets an evening seat', !!(legsOf.PICK1 && legsOf.PICK1.logout));
+  ok('leg booked: a PICKUP ONLY rider is NOT put in a morning cab',
+     !(legsOf.PICK1 && legsOf.PICK1.login), { got: legsOf.PICK1 });
+  ok('leg booked: a both-ways rider still gets both',
+     !!(legsOf.BOTH1 && legsOf.BOTH1.login && legsOf.BOTH1.logout), { got: legsOf.BOTH1 });
+  ok('leg booked: the evening cab is timed from the evening, not the morning phrase',
+     (plan.groups||[]).filter(g => g.leg === 'logout').every(g => /PM/.test(String(g.time))),
+     { times: (plan.groups||[]).filter(g=>g.leg==='logout').map(g=>g.time) });
+
+  /* A clock written with a leading zero must not split the cab in two. */
+  const C = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(C.ensure);
+  C.seed('Zones', B.rows('Zones')); C.seed('Pricing', B.rows('Pricing'));
+  C.seed('Routes', B.rows('Routes')); C.seed('RouteStops', B.rows('RouteStops'));
+  C.seed('Leads',[L('Z1','09:00 AM','','in'), L('Z2','9:00 AM','','in'), L('Z3','9:00 AM','','in')]);
+  const p2 = C.get('poolPlan', {}) || {};
+  const morning = (p2.groups||[]).filter(g => g.leg === 'login');
+  ok('clock: "09:00 AM" and "9:00 AM" share one cab, not two',
+     morning.length === 1 && (morning[0].members||[]).length === 3,
+     { cabs: morning.length, sizes: morning.map(g => (g.members||[]).length) });
+})();
+
 console.log('\n=============================================');
 console.log('DETOUR SUITE: ' + pass + ' / ' + (pass + fail) + ' PASSED');
 console.log('=============================================');

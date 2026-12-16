@@ -111,8 +111,10 @@ function parseTimeFromLead_(lead, leg) {
   } else {
     s = String(lead['Login time'] || lead['Other timings'] || lead['Time'] || '').trim();
   }
-  var m = s.match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
-  return m ? m[1].toUpperCase() : (leg === 'logout' ? '6:30 PM' : '9:00 AM');
+  var m = s.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+  /* Normalised, so "09:00 AM" and "9:00 AM" are one cab rather than two. */
+  if (m) return String(Number(m[1])) + ':' + m[2] + ' ' + m[3].toUpperCase();
+  return (leg === 'logout') ? '6:30 PM' : '9:00 AM';
 }
 
 function haversineDistKm_(lat1, lon1, lat2, lon2) {
@@ -455,6 +457,36 @@ function seatCostOf_(startLL, members, cand, endLL) {
 }
 
 /* ---------------------------------------------------------------
+   DID THIS RIDER BOOK THIS LEG?
+
+   The planner walked every approved route and offered a seat to anyone who fitted
+   it geographically, without ever asking whether the rider had booked that leg.
+   A DROP ONLY rider was put in an evening cab, and the cab was even timed from
+   their morning phrase ("Reach office 9:00 AM"), so an evening pool appeared at
+   9:00 AM. It stayed hidden only because every row carried a stale Logout time;
+   clearing those stale times is what brings it into view.
+
+   Ride is authoritative. Where it is blank - older rows written before the column
+   was filled - fall back to whether that leg has a time of its own.
+--------------------------------------------------------------- */
+function wantsLeg_(lead, leg) {
+  var ride = (typeof normRide_ === 'function') ? normRide_(lead['Ride']) : '';
+  if (ride === 'in') return leg === 'login';
+  if (ride === 'out') return leg === 'logout';
+  if (ride === 'two') return true;
+
+  var inT  = String(lead['Login time']  == null ? '' : lead['Login time']).trim();
+  var outT = String(lead['Logout time'] == null ? '' : lead['Logout time']).trim();
+
+  /* Nothing recorded either way (rows that carry only "Other timings"): there is no
+     evidence of a one-way booking, so do not exclude - that was the old behaviour. */
+  if (!inT && !outT) return true;
+
+  /* One leg timed and the other blank is a one-way booking. */
+  return (leg === 'logout') ? !!outT : !!inT;
+}
+
+/* ---------------------------------------------------------------
    IS THIS RIDER PHYSICALLY ON THIS ROUTE?
 
    checkRouteMatch_ matches zone NAMES: the rider's home zone must be listed in
@@ -698,6 +730,12 @@ function poolPlan_(p) {
       var ref = String(cand['Ref'] || '').trim();
 
       if (allocated[ref + '|' + leg]) { note_(ref, 'already_allocated'); return; }
+
+      /* A one-way rider must never be offered the leg they did not book. Pass over
+         them without recording a reason: not booking the evening is not a refusal,
+         and noting it here let "leg_not_booked" from the morning route mask the real
+         reason an evening-only rider was turned away. */
+      if (!wantsLeg_(cand, leg)) return;
 
       var rm = checkRouteMatch_(cand, leg, route, zones, lim);
       if (!rm.ok) { note_(ref, rm.reason); return; }
