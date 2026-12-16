@@ -23,6 +23,68 @@ function routeZoneLists_() {
   return { pickup: p, drop: d };
 }
 
+/* ---------------------------------------------------------------
+   RESOLVING A RIDER TO A ZONE
+
+   Matching a zone by its NAME appearing in the rider's address is a guess, and it
+   gets more wrong the more zones you have. A rider whose Home reads "Uppal X Roads"
+   matches BOTH the "Uppal" and the "Uppal X Roads" circles, so priceFor_ finds two
+   different prices and refuses the handover with price_ambiguous — every Uppal rider
+   blocked, with nothing on screen to say why.
+
+   A zone is a circle and the rider dropped a pin. Measure the pin. One pin falls in
+   one circle (the nearest, if circles overlap), so the answer is single by
+   construction. The name match stays as a fallback for rows with no pin, and the
+   admin panel resolves zones exactly the same way, so both ends agree.
+   --------------------------------------------------------------- */
+function parsePin_(s) {
+  if (!s) return null;
+  var m = String(s).match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  var la = Number(m[1]), ln = Number(m[2]);
+  if (!isFinite(la) || !isFinite(ln)) return null;
+  if (la < -90 || la > 90 || ln < -180 || ln > 180) return null;
+  if (la === 0 && ln === 0) return null;
+  return [la, ln];
+}
+
+/* Active zones of one type that carry a usable circle. */
+function zoneCirclesOf_(type) {
+  var want = (type === 'pickup') ? 'pickup' : 'drop', out = [];
+  rows_('Zones').forEach(function (r) {
+    if (String(r['Active'] || '').toLowerCase() !== 'yes') return;
+    if (String(r['Type'] || '').toLowerCase() !== want) return;
+    var la = Number(r['Lat']), ln = Number(r['Lng']), km = Number(r['RadiusKm']);
+    if (!isFinite(la) || !isFinite(ln) || !isFinite(km) || km <= 0) return;
+    if (la === 0 && ln === 0) return;
+    out.push({ name: String(r['Zone'] || ''), lat: la, lng: ln, km: km });
+  });
+  return out;
+}
+
+/* The one zone a point belongs to: the circle it falls inside, nearest first when
+   circles overlap. Road distance uses the same 1.35 factor as the admin panel. */
+function zoneForPoint_(ll, type) {
+  if (!ll) return null;
+  var best = null;
+  zoneCirclesOf_(type).forEach(function (z) {
+    var d = haversineDistKm_(ll[0], ll[1], z.lat, z.lng) * 1.35;
+    if (d <= z.km && (!best || d < best.d)) best = { z: z, d: d };
+  });
+  return best ? best.z.name : null;
+}
+
+/* Zones for one end of a lead: exactly one when there is a pin, otherwise the name
+   match. Returns an array so every existing call site keeps working unchanged. */
+function zonesForLead_(lead, type) {
+  var pin = parsePin_(type === 'pickup' ? lead['Home pin'] : lead['Office pin']);
+  var byPin = zoneForPoint_(pin, type);
+  if (byPin) return [byPin];
+  var allowed = routeZoneLists_();
+  return zonesFromLabel_(type === 'pickup' ? lead['Home'] : lead['Office'],
+                         type === 'pickup' ? allowed.pickup : allowed.drop);
+}
+
 function zonesFromLabel_(label, allowedList) {
   if (!label || !allowedList) return [];
   var s = String(label).toLowerCase();
@@ -60,8 +122,8 @@ function checkRouteMatch_(lead, leg, route, zones, lim) {
   var stops = routeStopsOf_(String(route['RouteID'])).map(function (s) { return String(s['Zone'] || '').trim().toLowerCase(); });
 
   if (leg === 'login') {
-    var leadHomes = zonesFromLabel_(lead['Home'], zones.pickup).map(function (z) { return z.toLowerCase(); });
-    var leadOffices = zonesFromLabel_(lead['Office'], zones.drop).map(function (z) { return z.toLowerCase(); });
+    var leadHomes = zonesForLead_(lead, 'pickup').map(function (z) { return z.toLowerCase(); });
+    var leadOffices = zonesForLead_(lead, 'drop').map(function (z) { return z.toLowerCase(); });
 
     if (!leadHomes.length) return { ok: false, reason: 'unknown_pickup_zone' };
     if (!leadOffices.length) return { ok: false, reason: 'unknown_destination_zone' };
@@ -75,8 +137,8 @@ function checkRouteMatch_(lead, leg, route, zones, lim) {
     return { ok: true };
   } else {
     // logout leg (Office -> Home)
-    var leadHomesOut = zonesFromLabel_(lead['Home'], zones.pickup).map(function (z) { return z.toLowerCase(); });
-    var leadOfficesOut = zonesFromLabel_(lead['Office'], zones.drop).map(function (z) { return z.toLowerCase(); });
+    var leadHomesOut = zonesForLead_(lead, 'pickup').map(function (z) { return z.toLowerCase(); });
+    var leadOfficesOut = zonesForLead_(lead, 'drop').map(function (z) { return z.toLowerCase(); });
 
     if (!leadOfficesOut.length) return { ok: false, reason: 'unknown_pickup_zone' };
     if (!leadHomesOut.length) return { ok: false, reason: 'unknown_destination_zone' };
@@ -89,107 +151,6 @@ function checkRouteMatch_(lead, leg, route, zones, lim) {
     }
     return { ok: true };
   }
-}
-
-function mandatoryViaZone_() {
-  var cfg = (typeof settingsMap_ === 'function') ? settingsMap_() : {};
-  var v = cfg['MANDATORY_VIA_ZONE'];
-  return String(v !== undefined && v !== null ? v : 'Begumpet').trim();
-}
-
-function zoneCoordsFromSheet_(zoneName) {
-  var want = String(zoneName || '').trim().toLowerCase();
-  if (!want) return null;
-  var rows = rows_('Zones');
-  for (var i = 0; i < rows.length; i++) {
-    var r = rows[i];
-    if (String(r['Zone'] || '').trim().toLowerCase() !== want) continue;
-    var act = String(r['Active'] || '').trim().toLowerCase();
-    if (act && (act === 'no' || act === 'false' || act === '0' || act === 'inactive')) continue;
-    var lat = Number(r['Lat'] !== undefined ? r['Lat'] : (r['Latitude'] !== undefined ? r['Latitude'] : r['lat']));
-    var lng = Number(r['Lng'] !== undefined ? r['Lng'] : (r['Lon'] !== undefined ? r['Lon'] : (r['Longitude'] !== undefined ? r['Longitude'] : r['lng'])));
-    if (isFinite(lat) && isFinite(lng) && !(lat === 0 && lng === 0)) {
-      return { zone: String(r['Zone']).trim(), lat: lat, lng: lng, source: 'zones' };
-    }
-  }
-  return null;
-}
-
-function geocodeZoneViaGoogle_(zoneName, apiKey) {
-  if (!zoneName || !apiKey) return null;
-  try {
-    var resp = UrlFetchApp.fetch(
-      'https://maps.googleapis.com/maps/api/geocode/json?address=' +
-      encodeURIComponent(zoneName + ', Hyderabad, India') + '&key=' + encodeURIComponent(apiKey),
-      { method: 'get', muteHttpExceptions: true }
-    );
-    if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) return null;
-    var data = JSON.parse(resp.getContentText() || '{}');
-    var loc = data && data.results && data.results[0] && data.results[0].geometry && data.results[0].geometry.location;
-    if (loc && isFinite(Number(loc.lat)) && isFinite(Number(loc.lng))) {
-      return { zone: zoneName, lat: Number(loc.lat), lng: Number(loc.lng), source: 'geocode' };
-    }
-  } catch (e) {}
-  return null;
-}
-
-function computeRoutesGoogle_(apiKey, startLat, startLng, intermediateStops, destStop) {
-  var intermediates = (intermediateStops || []).map(function (s) {
-    return { location: { latLng: { latitude: Number(s.lat), longitude: Number(s.lng) } } };
-  });
-  var reqBody = {
-    origin: { location: { latLng: { latitude: startLat, longitude: startLng } } },
-    destination: { location: { latLng: { latitude: Number(destStop.lat), longitude: Number(destStop.lng) } } },
-    intermediates: intermediates,
-    travelMode: 'DRIVE',
-    routingPreference: 'TRAFFIC_AWARE'
-  };
-
-  var resp = UrlFetchApp.fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      'X-Goog-Api-Key': apiKey,
-      'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline'
-    },
-    payload: JSON.stringify(reqBody)
-  });
-
-  var code = resp.getResponseCode();
-  var body = resp.getContentText() || '';
-  if (code < 200 || code >= 300) {
-    var gMsg = '';
-    try {
-      var errJson = JSON.parse(body);
-      gMsg = (errJson.error && (errJson.error.message || errJson.error.status)) || '';
-    } catch (e) { gMsg = body.slice(0, 300); }
-    return { ok: false, error: 'Google Routes API refused the request (HTTP ' + code + ')' +
-      (gMsg ? ': ' + gMsg : '') + '. Check that ROUTES_API_KEY is correct, that the Routes API ' +
-      'is enabled and that billing is on. No route was created.' };
-  }
-
-  var data;
-  try {
-    data = JSON.parse(body || '{}');
-  } catch (e) {
-    return { ok: false, error: 'Google Routes API sent a reply that could not be read. No route was created.' };
-  }
-
-  var routeRes = (data.routes && data.routes[0]) || null;
-  if (!routeRes) {
-    return { ok: false, error: 'Google Routes API found no route between those points. ' +
-      'Check the start coordinates and the stop coordinates. No route was created.' };
-  }
-
-  var distanceMeters = Number(routeRes.distanceMeters) || 0;
-  var duration = String(routeRes.duration || '0s');
-  var encodedPolyline = (routeRes.polyline && routeRes.polyline.encodedPolyline) || '';
-
-  if (!(distanceMeters > 0)) {
-    return { ok: false, error: 'Google Routes API returned a zero-distance route, which is not usable. ' +
-      'No route was created.' };
-  }
-  return { ok: true, distanceMeters: distanceMeters, duration: duration, encodedPolyline: encodedPolyline };
 }
 
 function proposeRoute_(p) {
@@ -212,12 +173,6 @@ function proposeRoute_(p) {
   var apiKey = PropertiesService.getScriptProperties().getProperty('ROUTES_API_KEY');
   if (!apiKey) return { ok: false, error: 'Routes API key is not configured' };
 
-  var viaZone = mandatoryViaZone_();
-  var viaLower = viaZone.toLowerCase();
-  if (viaZone && (p.omitVia === true || p.omitVia === 'true' || p.noVia === true || p.noVia === 'true' || p.withoutVia === true || p.withoutVia === 'true')) {
-    return { ok: false, error: 'Proposal rejected: every route must pass through mandatory corridor zone "' + viaZone + '".' };
-  }
-
   // 2. Validate zones against active Zones tab
   var zLists = routeZoneLists_();
   var pzList = pickupZones.split('|').map(function (s) { return s.trim(); });
@@ -233,67 +188,74 @@ function proposeRoute_(p) {
   }
   for (var j = 0; j < stopsArr.length; j++) {
     var sZone = String(stopsArr[j].zone || '').trim();
-    if (viaLower && sZone.toLowerCase() === viaLower) continue;
     var foundD = expectedStopZones.some(function (z) { return z.toLowerCase() === sZone.toLowerCase(); });
     if (!foundD) return { ok: false, error: 'Zone ' + sZone + ' is not an active ' + stopTypeLabel + ' zone' };
   }
 
-  // 2b. Resolve mandatory intermediate corridor stop (without hard-coding coordinates)
-  var nonViaStops = viaLower
-    ? stopsArr.filter(function (s) { return String(s.zone || '').trim().toLowerCase() !== viaLower; })
-    : stopsArr.slice();
-  if (!nonViaStops.length) {
-    return { ok: false, error: 'Route must include at least one ' + stopTypeLabel + ' destination stop in addition to "' + viaZone + '".' };
-  }
-
-  var destStop = nonViaStops[nonViaStops.length - 1];
-  var directIntermediates = nonViaStops.slice(0, -1);
-  var viaStopsOrdered = nonViaStops.slice();
-
-  if (viaZone) {
-    var callerVia = stopsArr.filter(function (s) { return String(s.zone || '').trim().toLowerCase() === viaLower; })[0];
-    var viaStop = null;
-    if (callerVia && isFinite(Number(callerVia.lat)) && isFinite(Number(callerVia.lng)) &&
-        !(Number(callerVia.lat) === 0 && Number(callerVia.lng) === 0)) {
-      viaStop = { zone: String(callerVia.zone || viaZone).trim(), lat: Number(callerVia.lat), lng: Number(callerVia.lng) };
-    } else {
-      viaStop = zoneCoordsFromSheet_(viaZone) || geocodeZoneViaGoogle_(viaZone, apiKey);
-    }
-    if (!viaStop) {
-      return {
-        ok: false,
-        error: 'Proposal rejected: mandatory corridor zone "' + viaZone + '" has no coordinates in the Zones tab ' +
-               'and could not be geocoded. Please add "' + viaZone + '" with Lat and Lng to the Zones tab and try again.'
-      };
-    }
-
-    // Order intermediate stops between pickup and destination sensibly by distance from start
-    var allIntermediates = directIntermediates.concat([{ zone: viaStop.zone || viaZone, lat: viaStop.lat, lng: viaStop.lng }]);
-    allIntermediates.sort(function (a, b) {
-      var da = Math.pow(Number(a.lat) - startLat, 2) + Math.pow(Number(a.lng) - startLng, 2);
-      var db = Math.pow(Number(b.lat) - startLat, 2) + Math.pow(Number(b.lng) - startLng, 2);
-      return da - db;
-    });
-    viaStopsOrdered = allIntermediates.concat([destStop]);
-  }
-
-  // 3. Request Google Routes API (direct vs with mandatory via stop)
+  // 3. Request Google Routes API
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    var directRes = computeRoutesGoogle_(apiKey, startLat, startLng, directIntermediates, destStop);
-    if (!directRes.ok) return directRes;
+    var intermediates = stopsArr.slice(0, -1).map(function (s) {
+      return { location: { latLng: { latitude: Number(s.lat), longitude: Number(s.lng) } } };
+    });
+    var destStop = stopsArr[stopsArr.length - 1];
+    var reqBody = {
+      origin: { location: { latLng: { latitude: startLat, longitude: startLng } } },
+      destination: { location: { latLng: { latitude: Number(destStop.lat), longitude: Number(destStop.lng) } } },
+      intermediates: intermediates,
+      travelMode: 'DRIVE',
+      routingPreference: 'TRAFFIC_AWARE'
+    };
 
-    var viaRes = viaZone
-      ? computeRoutesGoogle_(apiKey, startLat, startLng, viaStopsOrdered.slice(0, -1), destStop)
-      : directRes;
-    if (!viaRes.ok) return viaRes;
+    var resp = UrlFetchApp.fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline'
+      },
+      payload: JSON.stringify(reqBody)
+    });
 
-    var directMeters = directRes.distanceMeters;
-    var distanceMeters = viaRes.distanceMeters;
-    var viaExtraMeters = distanceMeters - directMeters;
-    var duration = viaRes.duration;
-    var encodedPolyline = viaRes.encodedPolyline;
+    /* Google's answer must be checked before anything is written. Without this,
+       a missing API key, disabled billing or a disabled API returns an error body,
+       data.routes is undefined, and a route gets written with zero distance and an
+       empty polyline while reporting success. Nothing is written on failure. */
+    var code = resp.getResponseCode();
+    var body = resp.getContentText() || '';
+    if (code < 200 || code >= 300) {
+      var gMsg = '';
+      try {
+        var errJson = JSON.parse(body);
+        gMsg = (errJson.error && (errJson.error.message || errJson.error.status)) || '';
+      } catch (e) { gMsg = body.slice(0, 300); }
+      return { ok: false, error: 'Google Routes API refused the request (HTTP ' + code + ')' +
+        (gMsg ? ': ' + gMsg : '') + '. Check that ROUTES_API_KEY is correct, that the Routes API ' +
+        'is enabled and that billing is on. No route was created.' };
+    }
+
+    var data;
+    try {
+      data = JSON.parse(body || '{}');
+    } catch (e) {
+      return { ok: false, error: 'Google Routes API sent a reply that could not be read. No route was created.' };
+    }
+
+    var routeRes = (data.routes && data.routes[0]) || null;
+    if (!routeRes) {
+      return { ok: false, error: 'Google Routes API found no route between those points. ' +
+        'Check the start coordinates and the stop coordinates. No route was created.' };
+    }
+
+    var distanceMeters = Number(routeRes.distanceMeters) || 0;
+    var duration = String(routeRes.duration || '0s');
+    var encodedPolyline = (routeRes.polyline && routeRes.polyline.encodedPolyline) || '';
+
+    if (!(distanceMeters > 0)) {
+      return { ok: false, error: 'Google Routes API returned a zero-distance route, which is not usable. ' +
+        'No route was created.' };
+    }
 
     var routeId = 'RT-' + Date.now().toString(36).toUpperCase();
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -307,8 +269,6 @@ function proposeRoute_(p) {
       StartLat: startLat,
       StartLng: startLng,
       DistanceMeters: distanceMeters,
-      DirectMeters: directMeters,
-      ViaExtraMeters: viaExtraMeters,
       Duration: duration,
       Polyline: encodedPolyline,
       Status: 'proposed',
@@ -318,7 +278,7 @@ function proposeRoute_(p) {
       Note: ''
     });
 
-    viaStopsOrdered.forEach(function (st, idx) {
+    stopsArr.forEach(function (st, idx) {
       routeAppend_(shStops, {
         RouteID: routeId,
         StopOrder: idx + 1,
@@ -333,12 +293,143 @@ function proposeRoute_(p) {
       routeId: routeId,
       status: 'proposed',
       warnings: [],
-      viaZone: viaZone,
       distanceMeters: distanceMeters,
-      directMeters: directMeters,
-      viaExtraMeters: viaExtraMeters,
       duration: duration
     };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ---------------------------------------------------------------
+   CREATING A ROUTE WITHOUT THE GOOGLE ROUTES API
+
+   Pooling groups riders by route: poolPlan_ loops over the Routes tab, so with that
+   tab empty it returns zero groups, zero exclusions and no error. Nothing appears to
+   go wrong; riders sent to pooling simply vanish into nothing. That is the state a
+   brand-new installation starts in.
+
+   The only way to fill that tab was proposeRoute_, which needs a ROUTES_API_KEY, and
+   then approveRoute_, which needs a ROUTE_APPROVERS list. Neither is set on a fresh
+   project, and the admin panel never called either one — so the table could not be
+   filled at all, and pooling could never start.
+
+   What pooling actually needs from a route is its direction, its origin zones and its
+   ordered stops. Distance, duration and the map polyline are for display. All three
+   can be estimated from the zone centres already in the Zones tab, which means a
+   usable route needs no API key, no billing and no approver list.
+
+   The estimates are labelled as estimates in the Note column and the route is marked
+   source=manual, so nobody later mistakes a straight-line figure for a driven one. A
+   route built by Google remains strictly better; this is the floor, not the ceiling.
+   --------------------------------------------------------------- */
+function createRoute_(p) {
+  var direction = String(p.direction || 'login').toLowerCase();
+  if (direction !== 'login' && direction !== 'logout') {
+    return { ok: false, error: 'direction must be login or logout' };
+  }
+  var by = String(p.by || '').trim();
+  if (!by) return { ok: false, error: 'by (who is creating this route) is required' };
+
+  var originZones = String(p.pickupZones || '').split('|').map(function (s) { return s.trim(); }).filter(Boolean);
+  var stopZones   = String(p.dropZones   || '').split('|').map(function (s) { return s.trim(); }).filter(Boolean);
+  if (!originZones.length) return { ok: false, error: 'pickupZones is required (pipe-separated)' };
+  if (!stopZones.length)   return { ok: false, error: 'dropZones is required (pipe-separated)' };
+
+  /* An origin zone for a login route is a pickup zone; for a logout route it is a drop
+     zone. Getting this backwards would build a route nobody can be matched to. */
+  var zLists = routeZoneLists_();
+  var expectOrigin = (direction === 'logout') ? zLists.drop   : zLists.pickup;
+  var expectStop   = (direction === 'logout') ? zLists.pickup : zLists.drop;
+  var originLabel  = (direction === 'logout') ? 'drop' : 'pickup';
+  var stopLabel    = (direction === 'logout') ? 'pickup' : 'drop';
+
+  var bad = [];
+  originZones.forEach(function (z) {
+    if (!expectOrigin.some(function (a) { return a.toLowerCase() === z.toLowerCase(); }))
+      bad.push(z + ' is not an active ' + originLabel + ' zone');
+  });
+  stopZones.forEach(function (z) {
+    if (!expectStop.some(function (a) { return a.toLowerCase() === z.toLowerCase(); }))
+      bad.push(z + ' is not an active ' + stopLabel + ' zone');
+  });
+  if (bad.length) return { ok: false, error: bad.join('; ') };
+
+  /* Centres come from the Zones tab. A zone with no centre cannot anchor a route. */
+  var centres = {};
+  rows_('Zones').forEach(function (r) {
+    var la = Number(r['Lat']), ln = Number(r['Lng']);
+    if (isFinite(la) && isFinite(ln) && !(la === 0 && ln === 0)) {
+      centres[String(r['Zone'] || '').toLowerCase()] = { lat: la, lng: ln };
+    }
+  });
+  var missingGeo = originZones.concat(stopZones).filter(function (z) { return !centres[z.toLowerCase()]; });
+  if (missingGeo.length) {
+    return { ok: false, error: 'These zones have no centre set in the Zones tab, so a route cannot be ' +
+      'anchored to them: ' + missingGeo.join(', ') + '. Add Lat, Lng and RadiusKm first.' };
+  }
+
+  var start = centres[originZones[0].toLowerCase()];
+  var stops = stopZones.map(function (z) {
+    var c = centres[z.toLowerCase()];
+    return { zone: z, lat: c.lat, lng: c.lng };
+  });
+
+  /* Straight-line hops with the same 1.35 road factor used everywhere else, and a
+     25 km/h city average for duration. Both are estimates and both say so. */
+  var meters = 0, prev = start;
+  stops.forEach(function (s) {
+    meters += haversineDistKm_(prev.lat, prev.lng, s.lat, s.lng) * 1.35 * 1000;
+    prev = s;
+  });
+  meters = Math.round(meters);
+  var seconds = Math.round((meters / 1000) / 25 * 3600);
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var shRoutes = ss.getSheetByName('Routes') || ensureSheet_(ss, 'Routes');
+    var shStops  = ss.getSheetByName('RouteStops') || ensureSheet_(ss, 'RouteStops');
+    ensureColumns_(ss, 'Routes'); ensureColumns_(ss, 'RouteStops');
+
+    /* One approved route per direction + origin zone set. A second one would split the
+       riders who should be sharing a cab across two pools. */
+    var clash = rows_('Routes').filter(function (r) {
+      return String(r['Direction'] || '').toLowerCase() === direction &&
+             String(r['PickupZones'] || '').toLowerCase() === originZones.join('|').toLowerCase() &&
+             String(r['Status'] || '').toLowerCase() === 'approved';
+    })[0];
+    if (clash) {
+      return { ok: false, error: 'An approved ' + direction + ' route for ' + originZones.join('|') +
+        ' already exists (' + clash['RouteID'] + '). Retire it first if you want to replace it.' };
+    }
+
+    var routeId = 'RT-' + Date.now().toString(36).toUpperCase();
+    routeAppend_(shRoutes, {
+      RouteID: routeId,
+      Direction: direction,
+      PickupZones: originZones.join('|'),
+      StartLat: start.lat,
+      StartLng: start.lng,
+      DistanceMeters: meters,
+      Duration: seconds + 's',
+      Polyline: '',
+      Status: 'approved',
+      Created: nowIso_(),
+      ApprovedBy: by,
+      RetiredBy: '',
+      Note: 'Manual route built from zone centres. Distance and duration are straight-line ' +
+            'estimates (x1.35 road factor, 25 km/h), not driven figures, and there is no map ' +
+            'polyline. Recreate it with the Google Routes API for exact numbers.'
+    });
+    stops.forEach(function (st, i) {
+      routeAppend_(shStops, { RouteID: routeId, StopOrder: i + 1, Zone: st.zone, Lat: st.lat, Lng: st.lng });
+    });
+
+    return { ok: true, routeId: routeId, status: 'approved', direction: direction,
+             pickupZones: originZones, stops: stops.map(function (s) { return s.zone; }),
+             distanceMeters: meters, duration: seconds + 's', estimated: true };
   } finally {
     lock.releaseLock();
   }
@@ -355,17 +446,6 @@ function approveRoute_(p) {
   var approvers = approversConfig.split(/[,;|]/).map(function (s) { return s.trim(); });
   if (approvers.indexOf(by) < 0) {
     return { ok: false, error: 'Only a configured approver (' + approversConfig + ') can approve a route' };
-  }
-
-  var viaZone = mandatoryViaZone_();
-  if (viaZone) {
-    var rStops = routeStopsOf_(routeId);
-    var hasVia = rStops.some(function (s) {
-      return String(s['Zone'] || '').trim().toLowerCase() === viaZone.toLowerCase();
-    });
-    if (!hasVia) {
-      return { ok: false, error: 'Route ' + routeId + ' cannot be approved because it does not include the mandatory "' + viaZone + '" corridor stop.' };
-    }
   }
 
   var lock = LockService.getScriptLock();

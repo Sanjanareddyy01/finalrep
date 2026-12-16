@@ -15,31 +15,41 @@
  *      and install the hourly payment timer trigger safely without touching existing data.
  *   5. Click Deploy > Manage deployments > Edit > New version > Deploy.
  *      Web app address ends in /exec.
+ *
+ * SAVING IS NOT DEPLOYING. The /exec address serves the last DEPLOYED VERSION, not the
+ * code in the editor. Pressing Save (or Ctrl+S) changes nothing that the panels can see;
+ * the only thing that does is Deploy > Manage deployments > the pencil icon >
+ * Version: New version > Deploy. "New deployment" is the wrong button: it mints a
+ * SECOND web app at a DIFFERENT address and leaves the one the panels use untouched.
+ * The /dev address does serve the editor's code immediately, so testing there and then
+ * checking /exec is a reliable way to be misled.
+ *
+ * To see which build is actually live, open the web app address with ?fn=version on the
+ * end. It needs no secret word and returns no customer data.
  */
 
-/* Bumped whenever the shape of what adminPools returns changes. admin.html compares
-   this against ADMIN_EXPECTS_VERSION; a mismatch means the /exec URL is still serving
-   an older deployment and the Web App needs republishing as a NEW VERSION. */
-var SCRIPT_VERSION = '2026-12-11.1';
+/* Bump this string whenever this file is pasted into Apps Script. ?fn=version reports it,
+   so the deployed build can be compared against the folder at a glance instead of being
+   guessed at. */
+var BUILD = '2026-12-15.detour-bench-gate';
 
 var TABS = {
   Leads: ['Ref','Name','WhatsApp','Home','Home pin','Home (Google Maps)','Office','Office pin','Office (Google Maps)',
           'Company','Friend Ref','Emergency name','Emergency phone','Login time','Logout time','Days','Other timings',
-          'Ride','Seater','Week total','Seat','UTR','Step','Status','Created','Updated',
-          'TimerStart','TimerEnd','ReminderSentAt'],
-  Pools: ['Pool ID','Route','Login time','Seater','Riders','Status','Created','Score','ScoreJSON'],
+          'Ride','Seater','Week total','Seat','UTR','Step','Status',
+          /* The evening-leg offer: what the office put to a rider whose second leg is
+             holding up a morning cab, and which of the three they picked. */
+          'Leg offer','Leg choice','Leg choice at',
+          'Created','Updated'],
+  Pools: ['Pool ID','Route','Leg','Login time','Seater','Riders','Status','Approved by','Approved at','Created'],
   Cabs: ['CabID','PoolID','Leg','Seater','Time','Route','Venue','Price','HandedAt','Status','RidersJSON','AllottedDate'],
   ScheduledCabs: ['CabID','PoolID','Leg','Route','DriverName','DriverPhone','VehiclePlate','CabType','OTPMorning','OTPEvening','StartDate','EndDate','CreatedAt'],
-  Zones: ['Zone','Type','Active'],
+  Zones: ['Zone','Type','Active','Lat','Lng','RadiusKm'],
   Pricing: ['Home zone','Office zone','3 seater','4 seater','6 seater'],
   Payments: ['Ref','Name','Amount','UTR','Submitted','Verified','Verified by'],
-  Routes: ['RouteID','Direction','PickupZones','StartLat','StartLng','DistanceMeters','Duration','Polyline','Status','Created','ApprovedBy','ApprovedAt','RetiredBy','RetiredAt','Note','DirectMeters','ViaExtraMeters'],
-  Refunds: ['RefundID','Ref','Name','CabID','Amount','Reason','Status','RequestedAt','ProcessedAt','ProcessedBy','RefundRef'],
-  Settings: ['Key','Value','Note'],
+  Routes: ['RouteID','Direction','PickupZones','StartLat','StartLng','DistanceMeters','Duration','Polyline','Status','Created','ApprovedBy','RetiredBy','Note'],
   RouteStops: ['RouteID','StopOrder','Zone','Lat','Lng'],
-  RideEvents: ['EventID','Ref','CabID','Name','Phone','Event','Timestamp','Status'],
-  SOS: ['SosID','TripID','CabID','Ref','Name','Phone','Where','Lat','Lng','RaisedBy','RaisedAt','Status','ResolvedAt','ResolvedBy','Note'],
-  Rebooking: ['RebookID','Ref','Name','CabID','Leg','ChangeType','Was','Now','NewTime','NewDays','NewSeater','Status','RequestedAt','UpdatedAt']
+  RideEvents: ['EventID','Ref','Name','Phone','Event','Timestamp','Status']
 };
 
 /* Step mapping: 5 and above treated as finished by the admin panel */
@@ -149,6 +159,57 @@ function ensureSheet_(ss, name) {
   return sh;
 }
 
+/**
+ * ensureSheet_ only writes a header row when it creates the sheet, so a tab that
+ * already exists never gains a column added to TABS later. Any such column is then
+ * silently dropped by routeAppend_ and skipped by routeSetCells_ — the write appears
+ * to succeed and the value is nowhere. This appends the missing headers in place,
+ * leaving the existing columns and their order untouched. Safe to call repeatedly.
+ */
+function ensureColumns_(ss, name) {
+  var want = TABS[name];
+  if (!want || !want.length) return [];
+  var sh = ss.getSheetByName(name);
+  if (!sh) return [];
+  var head = headers_(sh);
+  var missing = want.filter(function (w) { return findColIdx_(head, w) < 0; });
+  if (!missing.length) return [];
+  sh.getRange(1, head.length + 1, 1, missing.length).setValues([missing]);
+  if (!sh.getFrozenRows()) sh.setFrozenRows(1);
+  return missing;
+}
+
+/**
+ * One-time migration, safe to re-run: brings every existing tab up to its TABS schema.
+ * Run from the Apps Script editor after pasting a new version of these files.
+ */
+function migrateSchema() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), added = {};
+  Object.keys(TABS).forEach(function (name) {
+    var cols = ensureColumns_(ss, name);
+    if (cols.length) added[name] = cols;
+  });
+  return { ok: true, added: added };
+}
+
+/**
+ * Active zones that have no usable circle. The admin panel shows these as a blocking
+ * banner, because an active zone with no centre is the difference between "we do not
+ * serve you" and "we forgot to fill in a cell".
+ */
+function zonesMissingGeometry_() {
+  var bad = [];
+  rows_('Zones').forEach(function (r) {
+    if (String(r['Active'] || '').toLowerCase() !== 'yes') return;
+    var lat = Number(r['Lat']), lng = Number(r['Lng']), km = Number(r['RadiusKm']);
+    if (!isFinite(lat) || !isFinite(lng) || !isFinite(km) || km <= 0 ||
+        (lat === 0 && lng === 0) || String(r['Lat']) === '' || String(r['Lng']) === '' || String(r['RadiusKm']) === '') {
+      bad.push({ zone: String(r['Zone'] || ''), type: String(r['Type'] || '') });
+    }
+  });
+  return bad;
+}
+
 function rows_(name) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(name);
@@ -163,10 +224,7 @@ function rows_(name) {
       head.forEach(function (h, i) {
         var v = r[i];
         if (v instanceof Date) {
-          var nh = normCol_(h);
-          var isTimeCol = (nh === 'logintime' || nh === 'logouttime' || nh === 'time');
-          var isEpochTime = v.getFullYear() < 1905 || (v.getFullYear() === 1970 && v.getMonth() === 0 && v.getDate() === 1);
-          if (isTimeCol || isEpochTime) {
+          if (v.getFullYear() < 1905) {
             o[h] = Utilities.formatDate(v, ssTz, 'h:mm a');
           } else {
             o[h] = Utilities.formatDate(v, scriptTz, 'yyyy-MM-dd HH:mm:ss');
@@ -224,9 +282,6 @@ function setup() {
       });
     }
   });
-
-  // Seed Settings defaults without overwriting existing rows
-  ensureSettings_();
 
   // Install hourly background timer trigger safely without creating duplicates
   return setupTriggers_();
@@ -296,12 +351,6 @@ function doPost(e) {
   if (d.fn === 'rideEvent') {
     return json_(recordRideEvent_(d));
   }
-  if (d.fn === 'raiseSos') {
-    return json_(raiseSos_(d));
-  }
-  if (d.fn === 'requestRebook') {
-    return json_(requestRebook_(d));
-  }
 
   // Rider Panel registration and step submission (no explicit fn parameter)
   if (!d.fn) {
@@ -330,6 +379,35 @@ function doPost(e) {
 }
 
 function handleDispatch_(p, fn) {
+  /* Which build is live. Public on purpose: no secret word, no customer data, nothing
+     about anybody — just the build string and whether each expected function is present
+     in the DEPLOYED code. "I pasted it but the backend behaves like the old one" is
+     almost always a deployment that was saved and not versioned, and this answers that
+     in one click instead of by inference. */
+  if (fn === 'version') {
+    var has = function (n) { try { return typeof this[n] === 'function'; } catch (e) { return false; } };
+    return json_({
+      ok: true,
+      build: (typeof BUILD === 'string') ? BUILD : '(unknown)',
+      deployedAt: new Date().toISOString(),
+      features: {
+        zonesForLead:      (typeof zonesForLead_      === 'function'),
+        zoneForPoint:      (typeof zoneForPoint_      === 'function'),
+        parsePin:          (typeof parsePin_          === 'function'),
+        zonesMissingGeom:  (typeof zonesMissingGeometry_ === 'function'),
+        ensureColumns:     (typeof ensureColumns_     === 'function'),
+        migrateSchema:     (typeof migrateSchema      === 'function'),
+        handoverPool:      (typeof handoverPool_      === 'function'),
+        riderStatus:       (typeof riderStatus_       === 'function'),
+        setZone:           (typeof setZone_           === 'function'),
+        createRoute:       (typeof createRoute_       === 'function'),
+        detourEngine:      (typeof seatCostOf_       === 'function'),
+        approvePool:       (typeof approvePool_       === 'function'),
+        referralLinking:   (typeof referrerOf_        === 'function')
+      }
+    });
+  }
+
   // Public endpoints (no admin key required)
   if (fn === 'waitCount') {
     var area = String(p.area || '').toLowerCase();
@@ -352,12 +430,11 @@ function handleDispatch_(p, fn) {
     return json_(recordRideEvent_(p));
   }
 
-  if (fn === 'raiseSos') {
-    return json_(raiseSos_(p));
-  }
-
-  if (fn === 'requestRebook') {
-    return json_(requestRebook_(p));
+  /* The rider answering the evening-leg offer. Public like riderStatus, and like it
+     this is their own record only: setLegChoice_ matches ref against the WhatsApp
+     number on the row before writing anything. */
+  if (fn === 'setLegChoice') {
+    return json_(setLegChoice_(p));
   }
 
   // Admin endpoints (strictly enforce ScriptProperties ADMIN_KEY)
@@ -379,20 +456,16 @@ function handleDispatch_(p, fn) {
   }
 
   if (fn === 'adminPools') {
-    var poolRows = rows_('Pools');
-    if (typeof enrichPoolsWithScores_ === 'function') {
-      poolRows = enrichPoolsWithScores_(poolRows);
-    }
-    var srvPlan = (typeof poolPlan_ === 'function') ? poolPlan_({}) : null;
     return json_({
       ok: true,
-      scriptVersion: SCRIPT_VERSION,
       leads: rows_('Leads'),
-      pools: poolRows,
-      poolPlan: srvPlan,
+      pools: rows_('Pools'),
       cabs: rows_('Cabs'),
       scheduledCabs: rows_('ScheduledCabs'),
       zones: rows_('Zones'),
+      /* Active zones with no usable circle. The panel shows this as a blocking banner
+         instead of quietly marking every rider "out of zone". */
+      zonesMissingGeometry: zonesMissingGeometry_(),
       pricing: rows_('Pricing'),
       payments: rows_('Payments'),
       routes: rows_('Routes'),
@@ -402,18 +475,19 @@ function handleDispatch_(p, fn) {
          as an empty list plus a note, so every other tab still loads. */
       drivers: readFleetTabSafe_('Drivers'),
       vehicles: readFleetTabSafe_('Vehicles'),
-      fleetNotes: fleetTabNotes_(),
-      refunds: (function () { try { return rows_('Refunds'); } catch (e) { return []; } })(),
-      sos: (function () { try { return rows_('SOS'); } catch (e) { return []; } })(),
-      rebooking: (function () { try { return rows_('Rebooking'); } catch (e) { return []; } })(),
-      settings: settingsMap_(),
-      triggerStatus: (typeof triggerStatus_ === 'function') ? triggerStatus_() : null,
-      timerLastRun: String(PropertiesService.getScriptProperties().getProperty('TIMER_LAST_RUN') || '')
+      fleetNotes: fleetTabNotes_()
     });
   }
 
   // Routes & Pooling Engine
   if (fn === 'listRoutes') return json_(listRoutes_(p));
+  /* Builds an approved route from zone centres, with no Google Routes API key and no
+     approver list. Without this a fresh project cannot create the one thing pooling
+     depends on. */
+  if (fn === 'createRoute') return json_(createRoute_(p));
+  if (fn === 'approvePool') return json_(approvePool_(p));
+  if (fn === 'offerLegChoice') return json_(offerLegChoice_(p));
+  if (fn === 'unapprovePool') return json_(unapprovePool_(p));
   if (fn === 'proposeRoute') return json_(proposeRoute_(p));
   if (fn === 'approveRoute') return json_(approveRoute_(p));
   if (fn === 'retireRoute') return json_(retireRoute_(p));
@@ -426,9 +500,6 @@ function handleDispatch_(p, fn) {
   if (fn === 'setZone') return json_(setZone_(p));
   if (fn === 'setPrice') return json_(setPrice_(p));
   if (fn === 'triggerStatus') return json_(triggerStatus_());
-  if (fn === 'adminRaiseSos') return json_(adminRaiseSos_(p));
-  if (fn === 'resolveSos') return json_(resolveSos_(p));
-  if (fn === 'sendRebookToPooling') return json_(sendRebookToPooling_(p));
 
   // Phase 1 Admin Backend Operations
   if (fn === 'handoverCab') return json_(handoverCab_(p));
@@ -438,10 +509,6 @@ function handleDispatch_(p, fn) {
   if (fn === 'saveAllotment') return json_(saveAllotment_(p));
   if (fn === 'savePools') return json_(savePools_(p));
   if (fn === 'checkExpiredTimers') return json_(checkExpiredTimers_());
-  if (fn === 'listRefunds') return json_(listRefunds_(p));
-  if (fn === 'markRefunded') return json_(markRefunded_(p));
-  if (fn === 'markReminderSent') return json_(markReminderSent_(p));
-  if (fn === 'saveSetting') return json_(saveSetting_(p));
 
   return json_({ ok: false, error: 'Unknown function: ' + fn });
 }
@@ -465,7 +532,7 @@ function saveLead_(d) {
     return i;
   }
 
-  var ref = String(d.ref || d.Ref || d.refId || d.id || '').trim();
+  var ref = String(d.ref || d.Ref || d.refId || d.id || '');
   if (!ref) ref = 'R' + Math.floor(100000 + Math.random() * 900000);
 
   var row = -1, cur = head.map(function () { return ''; });
@@ -473,7 +540,7 @@ function saveLead_(d) {
     var refCol = findColIdx_(head, 'Ref');
     var refs = sh.getRange(2, refCol + 1, sh.getLastRow() - 1, 1).getValues();
     for (var i = 0; i < refs.length; i++) {
-      if (String(refs[i][0] || '').trim() === ref) {
+      if (String(refs[i][0]) === ref) {
         row = i + 2;
         cur = sh.getRange(row, 1, 1, head.length).getValues()[0];
         break;
@@ -537,7 +604,6 @@ function saveLead_(d) {
 }
 
 function payStatus_(ref) {
-  ref = String(ref || '').trim();
   if (!ref) return 'none';
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Payments');
   if (!sh || sh.getLastRow() < 2) return 'none';
@@ -545,7 +611,7 @@ function payStatus_(ref) {
   var rc = findColIdx_(head, 'Ref'), vc = findColIdx_(head, 'Verified');
   if (rc < 0 || vc < 0) return 'none';
   for (var i = vals.length - 1; i >= 0; i--) {
-    if (String(vals[i][rc] || '').trim() === ref) {
+    if (String(vals[i][rc]) === ref) {
       var v = String(vals[i][vc] || '').trim();
       return v === '' ? 'pending' : (v.toLowerCase() === 'rejected' ? 'rejected' : 'verified');
     }
@@ -554,8 +620,6 @@ function payStatus_(ref) {
 }
 
 function decidePayment_(ref, utr, ok, by) {
-  ref = String(ref || '').trim();
-  utr = String(utr || '').trim();
   if (!ref) return { ok: false, error: 'No ref.' };
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -567,7 +631,7 @@ function decidePayment_(ref, utr, ok, by) {
     var rc = findColIdx_(head, 'Ref'), uc = findColIdx_(head, 'UTR'), vc = findColIdx_(head, 'Verified'), bc = findColIdx_(head, 'Verified by');
     var row = -1;
     for (var i = vals.length - 1; i >= 0; i--) {
-      if (String(vals[i][rc] || '').trim() === ref && (!utr || String(vals[i][uc] || '').trim() === utr)) { row = i + 2; break; }
+      if (String(vals[i][rc]) === ref && (!utr || String(vals[i][uc]) === utr)) { row = i + 2; break; }
     }
     if (row < 0) return { ok: false, error: 'No payment found for that rider.' };
     sh.getRange(row, vc + 1).setValue(ok ? now_() : 'rejected');
@@ -580,7 +644,7 @@ function decidePayment_(ref, utr, ok, by) {
       if (lrefCol >= 0) {
         var refs = lead.getRange(2, lrefCol + 1, lead.getLastRow() - 1, 1).getValues();
         for (var j = 0; j < refs.length; j++) {
-          if (String(refs[j][0] || '').trim() === ref) {
+          if (String(refs[j][0]) === ref) {
             var r = j + 2;
             var stCol = findColIdx_(lh, 'Status');
             if (stCol >= 0) lead.getRange(r, stCol + 1).setValue(ok ? 'verified' : 'payment not matched');
@@ -607,7 +671,7 @@ function decidePayment_(ref, utr, ok, by) {
               var riders = JSON.parse(rjStr);
               var changed = false;
               riders.forEach(function (x) {
-                if (String(x.cus || '').trim() === ref) {
+                if (x.cus === ref) {
                   x.st = ok ? 'verified' : 'nomatch';
                   x.by = by;
                   x.timerStart = ''; // Option A: timer stops; seat held until corrected UTR or manual admin Take out
@@ -630,7 +694,6 @@ function decidePayment_(ref, utr, ok, by) {
 }
 
 function savePayment_(ref, d) {
-  ref = String(ref || '').trim();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName('Payments') || ensureSheet_(ss, 'Payments');
   var head = headers_(sh);
@@ -682,7 +745,6 @@ function savePayment_(ref, d) {
  *   - Clears 24-hour timerStart immediately.
  */
 function syncRiderPaymentToCabs_(ref, utr) {
-  ref = String(ref || '').trim();
   if (!ref || !utr) return;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var cabsSh = ss.getSheetByName('Cabs');
@@ -704,7 +766,7 @@ function syncRiderPaymentToCabs_(ref, utr) {
         var riders = JSON.parse(rjStr);
         var changed = false;
         riders.forEach(function (r) {
-          if (String(r.cus || '').trim() === ref) {
+          if (r.cus === ref) {
             r.utr = String(utr).trim();
             r.st = 'pending';
             r.timerStart = ''; // Clear timer immediately upon UTR submission
@@ -840,7 +902,7 @@ function updateCabSeat_(p) {
 
     var found = false;
     riders.forEach(function (r) {
-      if (String(r.cus || '').trim() === cusId) {
+      if (r.cus === cusId) {
         found = true;
         if (p.status) r.st = p.status;
         if (p.utr) r.utr = p.utr;
@@ -891,7 +953,7 @@ function takeOutRider_(p) {
 
     var targetRider = null;
     riders.forEach(function (r) {
-      if (String(r.cus || '').trim() === cusId) targetRider = r;
+      if (r.cus === cusId) targetRider = r;
     });
 
     if (!targetRider) return { ok: false, error: 'Rider ' + cusId + ' not in Cab ' + cabId };
@@ -905,10 +967,6 @@ function takeOutRider_(p) {
 
     sh.getRange(rowIdx, rjCol + 1).setValue(JSON.stringify(riders));
 
-    /* A rider who had already paid is owed their money back. Raised as Pending;
-       only an admin can mark it processed. Nothing is raised for an unpaid seat. */
-    var refundId = raiseRefund_(cusId, cabId, 'Taken out of cab ' + cabId);
-
     // Reset rider status in Leads
     var lead = ss.getSheetByName('Leads');
     if (lead && lead.getLastRow() >= 2) {
@@ -916,7 +974,7 @@ function takeOutRider_(p) {
       if (lrefCol >= 0) {
         var refs = lead.getRange(2, lrefCol + 1, lead.getLastRow() - 1, 1).getValues();
         for (var j = 0; j < refs.length; j++) {
-          if (String(refs[j][0] || '').trim() === cusId) {
+          if (String(refs[j][0]) === cusId) {
             var r = j + 2;
             var stCol = findColIdx_(lh, 'Status');
             if (stCol >= 0) lead.getRange(r, stCol + 1).setValue('filling');
@@ -933,9 +991,7 @@ function takeOutRider_(p) {
     return {
       ok: true,
       cabId: cabId,
-      cusId: cusId,
-      refundId: refundId || '',
-      refundRaised: !!refundId
+      cusId: cusId
     };
   } finally {
     lock.releaseLock();
@@ -976,19 +1032,14 @@ function dismissCab_(p) {
     var lh = lead ? headers_(lead) : [];
     var lrefCol = findColIdx_(lh, 'Ref');
 
-    var refundIds = [];
     if (!alreadyDismissed) {
       riders.forEach(function (r) {
         if (!r.cus) return;
-        /* Everyone on this cab who had already paid is owed their money back.
-           raiseRefund_ ignores anyone whose payment was never verified. */
-        var rid = raiseRefund_(r.cus, cabId, 'Cab ' + cabId + ' dismissed');
-        if (rid) refundIds.push(rid);
         // Return rider to filling in Leads
         if (lead && lrefCol >= 0) {
           var refs = lead.getRange(2, lrefCol + 1, lead.getLastRow() - 1, 1).getValues();
           for (var j = 0; j < refs.length; j++) {
-            if (String(refs[j][0] || '').trim() === String(r.cus || '').trim()) {
+            if (String(refs[j][0]) === r.cus) {
               var rowNum = j + 2;
               var lstCol = findColIdx_(lh, 'Status');
               if (lstCol >= 0) lead.getRange(rowNum, lstCol + 1).setValue('filling');
@@ -1028,9 +1079,7 @@ function dismissCab_(p) {
       cabId: cabId,
       status: 'dismissed',
       alreadyDismissed: alreadyDismissed,
-      ridersReset: ridersReset,
-      refundIds: refundIds,
-      refundsRaised: refundIds.length
+      ridersReset: ridersReset
     };
   } finally {
     lock.releaseLock();
@@ -1172,280 +1221,6 @@ function datesOverlap_(aStart, aEnd, bStart, bEnd) {
   var as = dayNum_(aStart), ae = dayNum_(aEnd), bs = dayNum_(bStart), be = dayNum_(bEnd);
   if (as === null || ae === null || bs === null || be === null) return true;
   return as <= be && bs <= ae;
-}
-
-/* ========================================================================= *
- *  SETTINGS TAB
- *
- *  Operational values the owner can change without touching code. The tab is
- *  created with its defaults on first use; existing rows are never overwritten.
- * ========================================================================= */
-
-var SETTINGS_DEFAULTS_ = [
-  ['SUPPORT_PHONE',    '',   'Helpline shown to riders. Country code and number, digits only.'],
-  ['TIMER_HOURS',      '24', 'Hours a rider has to pay after handover.'],
-  ['REMINDER_HOURS',   '6',  'Hours left at which an unpaid rider becomes due for a reminder.'],
-  ['REMINDER_TEMPLATE','Hi {name}, your seat on cab {cab} is still unpaid and the hold ends in {hours} hours. Please send the payment and share the UTR. - CommutePro',
-                             'WhatsApp reminder. Tokens: {name} {cab} {hours} {amount}'],
-  ['W_LOCATION',       '40', 'Pooling weight (0-100) for pickup/drop location proximity and detour.'],
-  ['W_DAYS',           '30', 'Pooling weight (0-100) for weekday seat-grid coverage.'],
-  ['W_TIME',           '30', 'Pooling weight (0-100) for requested timing match.'],
-  ['TIME_TOLERANCE_MIN','30','Maximum minutes difference allowed when bucketing riders into a pool.'],
-  ['MANDATORY_VIA_ZONE','Begumpet','Mandatory intermediate corridor zone required on every proposed route.'],
-  ['REBOOK_OPEN','false','Whether next-week rebooking is unlocked in the rider link.']
-];
-
-/** Creates the Settings tab with defaults if it is missing. Never overwrites a row. */
-function ensureSettings_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName('Settings');
-  if (!sh) {
-    sh = ss.insertSheet('Settings');
-    sh.getRange(1, 1, 1, TABS.Settings.length).setValues([TABS.Settings]);
-    sh.setFrozenRows(1);
-  }
-  if (sh.getLastRow() === 0) {
-    sh.getRange(1, 1, 1, TABS.Settings.length).setValues([TABS.Settings]);
-    sh.setFrozenRows(1);
-  }
-  var head = headers_(sh);
-  var keyCol = findColIdx_(head, 'Key');
-  if (keyCol < 0) return sh;
-  var have = {};
-  if (sh.getLastRow() >= 2) {
-    sh.getRange(2, keyCol + 1, sh.getLastRow() - 1, 1).getValues().forEach(function (r) {
-      have[String(r[0] || '').trim().toUpperCase()] = true;
-    });
-  }
-  SETTINGS_DEFAULTS_.forEach(function (d) {
-    if (!have[d[0]]) {
-      sh.appendRow(head.map(function (h) {
-        var n = normCol_(h);
-        if (n === normCol_('Key')) return d[0];
-        if (n === normCol_('Value')) return d[1];
-        if (n === normCol_('Note')) return d[2];
-        return '';
-      }));
-    }
-  });
-  return sh;
-}
-
-/** All settings as a plain object. Missing tab yields the defaults. */
-function settingsMap_() {
-  var out = {};
-  SETTINGS_DEFAULTS_.forEach(function (d) { out[d[0]] = d[1]; });
-  try {
-    rows_('Settings').forEach(function (r) {
-      var k = String(r['Key'] || '').trim().toUpperCase();
-      if (k) out[k] = r['Value'] === undefined || r['Value'] === null ? '' : String(r['Value']);
-    });
-  } catch (e) {}
-  return out;
-}
-
-function settingNum_(map, key, fallback) {
-  var n = Number(map[key]);
-  return isFinite(n) && n > 0 ? n : fallback;
-}
-
-/* ========================================================================= *
- *  REFUNDS
- *
- *  A refund is raised automatically when a rider who has ALREADY PAID (payment
- *  verified) loses their seat: taken out by the admin, or their cab dismissed.
- *  It is raised as Pending and only an admin can mark it processed.
- * ========================================================================= */
-
-/** What that rider actually paid, from the Payments tab. 0 when nothing is verified. */
-function paidAmountFor_(ref) {
-  var amount = 0;
-  try {
-    rows_('Payments').forEach(function (r) {
-      if (String(r['Ref'] || '').trim() !== String(ref).trim()) return;
-      var v = String(r['Verified'] || '').trim().toLowerCase();
-      if (!v || v === 'pending' || v === 'unverified' || v === 'rejected' || v === 'nomatch') return;
-      var a = Number(r['Amount']);
-      if (isFinite(a) && a > amount) amount = a;
-    });
-  } catch (e) {}
-  return amount;
-}
-
-function riderNameFor_(ref) {
-  var nm = '';
-  try {
-    rows_('Leads').forEach(function (l) {
-      if (String(l['Ref'] || '').trim() === String(ref).trim()) nm = String(l['Name'] || '');
-    });
-  } catch (e) {}
-  return nm;
-}
-
-/**
- * Raises one Pending refund. Does nothing when the rider never had a verified
- * payment, and never raises a second open refund for the same rider on the same cab.
- * Returns the RefundID, or '' when nothing was raised.
- */
-function raiseRefund_(ref, cabId, reason) {
-  ref = String(ref || '').trim();
-  cabId = String(cabId || '').trim();
-  if (!ref) return '';
-  if (payStatus_(ref) !== 'verified') return '';
-
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName('Refunds') || ensureSheet_(ss, 'Refunds');
-
-  var dup = false;
-  try {
-    rows_('Refunds').forEach(function (r) {
-      if (String(r['Ref'] || '').trim() === ref &&
-          String(r['CabID'] || '').trim() === cabId &&
-          String(r['Status'] || '').trim().toLowerCase() !== 'processed') dup = true;
-    });
-  } catch (e) {}
-  if (dup) return '';
-
-  var id = uniqueId_('RF-', 'Refunds', 'RefundID');
-  var head = headers_(sh);
-  var o = {
-    'RefundID': id,
-    'Ref': ref,
-    'Name': riderNameFor_(ref),
-    'CabID': cabId,
-    'Amount': paidAmountFor_(ref),
-    'Reason': String(reason || ''),
-    'Status': 'Pending',
-    'RequestedAt': now_(),
-    'ProcessedAt': '',
-    'ProcessedBy': '',
-    'RefundRef': ''
-  };
-  sh.appendRow(head.map(function (h) {
-    for (var k in o) if (normCol_(k) === normCol_(h)) return o[k];
-    return '';
-  }));
-  return id;
-}
-
-/** Every refund, newest first. */
-function listRefunds_(p) {
-  var rows = [];
-  try { rows = rows_('Refunds'); } catch (e) { rows = []; }
-  if (p && p.status) {
-    var want = String(p.status).trim().toLowerCase();
-    rows = rows.filter(function (r) { return String(r['Status'] || '').trim().toLowerCase() === want; });
-  }
-  return { ok: true, refunds: rows.reverse() };
-}
-
-/** Marks one refund processed. Admin only; a refund is never processed automatically. */
-function markRefunded_(p) {
-  var id = String(p.refundId || p.id || '').trim();
-  if (!id) return { ok: false, error: 'RefundID is required.' };
-  var by = String(p.by || '').trim();
-  if (!by) return { ok: false, error: 'The name of the person processing the refund is required.' };
-
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sh = ss.getSheetByName('Refunds');
-    if (!sh || sh.getLastRow() < 2) return { ok: false, error: 'There are no refunds yet.' };
-    var head = headers_(sh);
-    var idCol = findColIdx_(head, 'RefundID');
-    if (idCol < 0) return { ok: false, error: 'The Refunds tab has no RefundID column.' };
-
-    var ids = sh.getRange(2, idCol + 1, sh.getLastRow() - 1, 1).getValues();
-    for (var i = 0; i < ids.length; i++) {
-      if (String(ids[i][0]).trim() !== id) continue;
-      var row = i + 2;
-      var stCol = findColIdx_(head, 'Status');
-      if (stCol >= 0 && String(sh.getRange(row, stCol + 1).getValue()).trim().toLowerCase() === 'processed') {
-        return { ok: true, refundId: id, status: 'Processed', alreadyDone: true };
-      }
-      if (stCol >= 0) sh.getRange(row, stCol + 1).setValue('Processed');
-      var paCol = findColIdx_(head, 'ProcessedAt');
-      if (paCol >= 0) sh.getRange(row, paCol + 1).setValue(now_());
-      var pbCol = findColIdx_(head, 'ProcessedBy');
-      if (pbCol >= 0) sh.getRange(row, pbCol + 1).setValue(by);
-      var rrCol = findColIdx_(head, 'RefundRef');
-      if (rrCol >= 0 && p.refundRef) sh.getRange(row, rrCol + 1).setValue(String(p.refundRef));
-      return { ok: true, refundId: id, status: 'Processed' };
-    }
-    return { ok: false, error: 'Refund ' + id + ' was not found.' };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-/**
- * Writes one Key/Value into the Settings tab, creating the row if it is not there.
- * This is how panel-side content that used to live only in the browser (the rider-link
- * copy, the rebooking offers already put in riders' links) is persisted, so it is no
- * longer lost on reload.
- */
-function saveSetting_(p) {
-  /* NOT p.key: the dispatcher already uses "key" for the admin secret, so a setting
-     named through that parameter would overwrite the caller's credentials and the
-     request would be rejected as unauthorised. */
-  var key = String(p.settingKey || p.name || '').trim().toUpperCase();
-  if (!key) return { ok: false, error: 'A setting key is required (settingKey).' };
-  var value = p.value === undefined || p.value === null ? '' : String(p.value);
-  if (value.length > 45000) {
-    return { ok: false, error: 'That value is too large for one spreadsheet cell (' +
-      value.length + ' characters). Nothing was saved.' };
-  }
-
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var sh = ensureSettings_();
-    var head = headers_(sh);
-    var keyCol = findColIdx_(head, 'Key'), valCol = findColIdx_(head, 'Value');
-    if (keyCol < 0 || valCol < 0) {
-      return { ok: false, error: 'The Settings tab needs Key and Value columns.' };
-    }
-    if (sh.getLastRow() >= 2) {
-      var keys = sh.getRange(2, keyCol + 1, sh.getLastRow() - 1, 1).getValues();
-      for (var i = 0; i < keys.length; i++) {
-        if (String(keys[i][0] || '').trim().toUpperCase() === key) {
-          sh.getRange(i + 2, valCol + 1).setValue(value);
-          return { ok: true, key: key, saved: value.length };
-        }
-      }
-    }
-    sh.appendRow(head.map(function (h) {
-      var n = normCol_(h);
-      if (n === normCol_('Key')) return key;
-      if (n === normCol_('Value')) return value;
-      return '';
-    }));
-    return { ok: true, key: key, saved: value.length, created: true };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-/** Records that the admin sent the reminder. Writes ReminderSentAt on the Leads row. */
-function markReminderSent_(p) {
-  var ref = String(p.ref || '').trim();
-  if (!ref) return { ok: false, error: 'Ref is required.' };
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName('Leads');
-  if (!sh || sh.getLastRow() < 2) return { ok: false, error: 'No riders found.' };
-  var head = headers_(sh);
-  var refCol = findColIdx_(head, 'Ref'), rsCol = findColIdx_(head, 'ReminderSentAt');
-  if (rsCol < 0) return { ok: false, error: 'The Leads tab has no ReminderSentAt column. Run setup() once.' };
-  var refs = sh.getRange(2, refCol + 1, sh.getLastRow() - 1, 1).getValues();
-  for (var i = 0; i < refs.length; i++) {
-    if (String(refs[i][0]).trim() === ref) {
-      var stamp = now_();
-      sh.getRange(i + 2, rsCol + 1).setValue(stamp);
-      return { ok: true, ref: ref, reminderSentAt: stamp };
-    }
-  }
-  return { ok: false, error: 'Rider ' + ref + ' was not found.' };
 }
 
 /**
@@ -1771,21 +1546,7 @@ var SERVICE_PICKUP_HUBS = ['uppal', 'ghatkesar', 'pocharam', 'boduppal', 'peerza
 
 function normTimeStr_(t) {
   if (!t) return '';
-  if (t instanceof Date) {
-    var dh = t.getHours(), dm = ('0' + t.getMinutes()).slice(-2);
-    var dap = dh >= 12 ? 'pm' : 'am', dh12 = dh % 12 || 12;
-    return dh12 + dm + dap;
-  }
-  var raw = String(t).trim();
-  var m24 = raw.match(/(?:\d{4}-\d{2}-\d{2}[T\s]|^)(\d{1,2}):(\d{2})(?::\d{2})?(?:\.\d+)?Z?$/);
-  if (m24 && !/AM|PM/i.test(raw)) {
-    var h24 = parseInt(m24[1], 10);
-    if (h24 >= 0 && h24 <= 23) {
-      var ap = h24 >= 12 ? 'pm' : 'am', hh = h24 % 12 || 12;
-      return hh + m24[2] + ap;
-    }
-  }
-  var s = raw.toLowerCase().replace(/[\s:]/g, '');
+  var s = String(t).trim().toLowerCase().replace(/[\s:]/g, '');
   if (s.charAt(0) === '0' && s.length > 4) s = s.substring(1);
   return s;
 }
@@ -1919,7 +1680,7 @@ function areDaySetsEqual_(setA, setB) {
  */
 function isCandidateCompatible_(cand, cabInfo, origDays, reservedPassengerRefs, paymentsByRef) {
   if (!cand) return false;
-  var cRef = String(cand['Ref'] || '').trim();
+  var cRef = String(cand['Ref'] || '');
   if (!cRef) return false;
 
   // 1. In-execution reservation check
@@ -2052,18 +1813,9 @@ function checkExpiredTimers_() {
     });
 
     var nowTime = Date.now();
-    /* Hours come from the Settings tab so the owner can change them without code. */
-    var cfg = settingsMap_();
-    var timerHours = settingNum_(cfg, 'TIMER_HOURS', 24);
-    var reminderHours = settingNum_(cfg, 'REMINDER_HOURS', 6);
-    var expiryLimitMs = timerHours * 3600 * 1000;
+    var expiryLimitMs = 24 * 3600 * 1000;
     var expiredList = [];
     var replacedList = [];
-    /* Riders whose hold ends within REMINDER_HOURS and who still have not paid.
-       The job only FLAGS them. Nothing is ever sent automatically. */
-    var dueList = [];
-    /* ref -> the timer window, written back to Leads so it survives a reload. */
-    var timerByRef = {};
 
     // In-execution reservation set to prevent assigning the same passenger multiple times
     var reservedPassengerRefs = {};
@@ -2075,8 +1827,7 @@ function checkExpiredTimers_() {
       try {
         var aRiders = JSON.parse(cabsVals[a][rjCol]);
         aRiders.forEach(function (ar) {
-          var acRef = String(ar && ar.cus || '').trim();
-          if (acRef) reservedPassengerRefs[acRef] = true;
+          if (ar.cus) reservedPassengerRefs[ar.cus] = true;
         });
       } catch (e) {}
     }
@@ -2096,7 +1847,7 @@ function checkExpiredTimers_() {
             var prData = JSON.parse(pVals[b][pRidersCol]);
             if (Array.isArray(prData)) {
               prData.forEach(function (pr) {
-                var cId = String((typeof pr === 'object' ? pr.cus : pr) || '').trim();
+                var cId = typeof pr === 'object' ? pr.cus : pr;
                 if (cId) reservedPassengerRefs[cId] = true;
               });
             }
@@ -2135,7 +1886,7 @@ function checkExpiredTimers_() {
         // Defensive check 2: Check if passenger submitted a UTR in Leads
         var matchingLead = null;
         for (var el0 = 0; el0 < leads.length; el0++) {
-          if (String(leads[el0]['Ref'] || '').trim() === String(r.cus || '').trim()) {
+          if (String(leads[el0]['Ref'] || '') === r.cus) {
             matchingLead = leads[el0];
             break;
           }
@@ -2149,8 +1900,8 @@ function checkExpiredTimers_() {
         }
 
         // Defensive check 3: Check if passenger has any payment record in Payments
-        if (paymentsByRef[String(r.cus || '').trim()] && paymentsByRef[String(r.cus || '').trim()].length > 0) {
-          var pRec = paymentsByRef[String(r.cus || '').trim()][0];
+        if (paymentsByRef[r.cus] && paymentsByRef[r.cus].length > 0) {
+          var pRec = paymentsByRef[r.cus][0];
           var vRaw = String(pRec['Verified'] || '').trim().toLowerCase();
           r.timerStart = '';
           if (vRaw === 'rejected' || vRaw === 'nomatch') {
@@ -2168,18 +1919,6 @@ function checkExpiredTimers_() {
         // Only unpaid riders with no UTR are eligible for expiry
         if (r.st === 'none' && r.timerStart && r.cus) {
           var startMs = Date.parse(r.timerStart);
-          if (!isNaN(startMs)) {
-            var endMs = startMs + expiryLimitMs;
-            timerByRef[r.cus] = { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() };
-            var msLeft = endMs - nowTime;
-            if (msLeft > 0 && msLeft <= reminderHours * 3600 * 1000) {
-              dueList.push({
-                cabId: cabId, ref: r.cus, seat: r.seat,
-                hoursLeft: Math.max(0, Math.ceil(msLeft / 3600000)),
-                timerEnd: new Date(endMs).toISOString()
-              });
-            }
-          }
           if (!isNaN(startMs) && (nowTime - startMs) >= expiryLimitMs) {
             var expiredCus = r.cus;
             expiredList.push({ cabId: cabId, cus: expiredCus, seat: r.seat });
@@ -2191,7 +1930,7 @@ function checkExpiredTimers_() {
             if (leadSh && lrefCol >= 0) {
               var lrefs = leadSh.getRange(2, lrefCol + 1, leadSh.getLastRow() - 1, 1).getValues();
               for (var j = 0; j < lrefs.length; j++) {
-                if (String(lrefs[j][0] || '').trim() === String(expiredCus || '').trim()) {
+                if (String(lrefs[j][0]) === expiredCus) {
                   var rNum = j + 2;
                   var lstCol = findColIdx_(lh, 'Status');
                   if (lstCol >= 0) leadSh.getRange(rNum, lstCol + 1).setValue('filling');
@@ -2207,7 +1946,7 @@ function checkExpiredTimers_() {
             // Fetch expired lead details to cross-verify days and preferences
             var expLead = null;
             for (var el = 0; el < leads.length; el++) {
-              if (String(leads[el]['Ref'] || '').trim() === String(expiredCus || '').trim()) {
+              if (String(leads[el]['Ref'] || '') === expiredCus) {
                 expLead = leads[el];
                 break;
               }
@@ -2226,7 +1965,7 @@ function checkExpiredTimers_() {
 
             for (var m = 0; m < leads.length; m++) {
               var cand = leads[m];
-              if (!cand || String(cand['Ref'] || '').trim() === String(expiredCus || '').trim()) continue;
+              if (!cand || String(cand['Ref'] || '') === expiredCus) continue;
 
               if (isCandidateCompatible_(cand, cabInfo, origDays, reservedPassengerRefs, paymentsByRef)) {
                 replacement = cand;
@@ -2235,23 +1974,22 @@ function checkExpiredTimers_() {
             }
 
             if (replacement) {
-              var repRef = String(replacement['Ref'] || '').trim();
               // Reserve candidate immediately to prevent duplicate assignment in this run
-              reservedPassengerRefs[repRef] = true;
+              reservedPassengerRefs[replacement['Ref']] = true;
 
-              r.cus = repRef;
+              r.cus = replacement['Ref'];
               r.name = replacement['Name'] || '';
               r.st = 'none';
               r.utr = '';
               r.timerStart = nowIso_(); // Restart 24h timer for the replacement
 
-              replacedList.push({ cabId: cabId, oldCus: expiredCus, newCus: repRef, seat: r.seat });
+              replacedList.push({ cabId: cabId, oldCus: expiredCus, newCus: replacement['Ref'], seat: r.seat });
 
               // Mark replacement's seat in Leads
               if (leadSh && lrefCol >= 0) {
                 var lrefs2 = leadSh.getRange(2, lrefCol + 1, leadSh.getLastRow() - 1, 1).getValues();
                 for (var j2 = 0; j2 < lrefs2.length; j2++) {
-                  if (String(lrefs2[j2][0] || '').trim() === repRef) {
+                  if (String(lrefs2[j2][0]) === replacement['Ref']) {
                     var rNum2 = j2 + 2;
                     var lstCol2 = findColIdx_(lh, 'Status');
                     if (lstCol2 >= 0) leadSh.getRange(rNum2, lstCol2 + 1).setValue('seat chosen');
@@ -2282,43 +2020,7 @@ function checkExpiredTimers_() {
       }
     }
 
-    /* Write the timer window onto each rider's Leads row, in one pass, only where
-       it actually changed. This is what makes the countdown survive a reload. */
-    if (leadSh && lrefCol >= 0 && leadSh.getLastRow() >= 2) {
-      var tsCol = findColIdx_(lh, 'TimerStart'), teCol = findColIdx_(lh, 'TimerEnd');
-      if (tsCol >= 0 && teCol >= 0) {
-        var n = leadSh.getLastRow() - 1;
-        var refVals = leadSh.getRange(2, lrefCol + 1, n, 1).getValues();
-        var tsVals = leadSh.getRange(2, tsCol + 1, n, 1).getValues();
-        var teVals = leadSh.getRange(2, teCol + 1, n, 1).getValues();
-        var dirty = false;
-        for (var q = 0; q < n; q++) {
-          var qref = String(refVals[q][0] || '').trim();
-          var want = timerByRef[qref];
-          var wantS = want ? want.start : '';
-          var wantE = want ? want.end : '';
-          if (String(tsVals[q][0] || '') !== wantS) { tsVals[q][0] = wantS; dirty = true; }
-          if (String(teVals[q][0] || '') !== wantE) { teVals[q][0] = wantE; dirty = true; }
-        }
-        if (dirty) {
-          leadSh.getRange(2, tsCol + 1, n, 1).setValues(tsVals);
-          leadSh.getRange(2, teCol + 1, n, 1).setValues(teVals);
-        }
-      }
-    }
-
-    var ranAt = nowIso_();
-    PropertiesService.getScriptProperties().setProperty('TIMER_LAST_RUN', ranAt);
-
-    return {
-      ok: true,
-      expired: expiredList,
-      replaced: replacedList,
-      due: dueList,
-      timerHours: timerHours,
-      reminderHours: reminderHours,
-      lastRun: ranAt
-    };
+    return { ok: true, expired: expiredList, replaced: replacedList };
   } finally {
     lock.releaseLock();
   }

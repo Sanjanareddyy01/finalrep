@@ -1,5 +1,9 @@
 /**
- * CommutePro — Ops module (STAGING ONLY, not deployed). Fourth file next to Code.gs, Routes.gs, Pooling.gs.
+ * CommutePro — Ops module. Fourth file next to Code.gs, Routes.gs, Pooling.gs.
+ * This IS deployed and live: Code.gs routes handoverPool, setZone, setPrice, setWaitlist and
+ * riderStatus straight to it. The header used to read "STAGING ONLY, not deployed", which was
+ * wrong and invited someone to skip pasting it — leaving the web app without its handover and
+ * zone endpoints while every call to them failed.
  * handoverPool: pool -> real cab with timers. setWaitlist: waitlist <-> filling with service-area checks.
  * setZone / setPrice: Zones and Pricing are the authoritative configuration; changes persist to the sheet.
  */
@@ -7,8 +11,10 @@
 /** Price per rider per day for this rider's zones and the pool's seater. Ambiguous or missing = refuse. */
 function priceFor_(lead, seater, pricing, zones) {
   var col = seater + ' seater';
-  var homes = zonesFromLabel_(lead['Home'], zones.pickup).map(function (z) { return z.toLowerCase(); });
-  var offs = zonesFromLabel_(lead['Office'], zones.drop).map(function (z) { return z.toLowerCase(); });
+  /* Pin first, name only as a fallback: one pin lands in one circle, so this cannot
+     come back ambiguous for a rider who dropped a pin. */
+  var homes = zonesForLead_(lead, 'pickup').map(function (z) { return z.toLowerCase(); });
+  var offs = zonesForLead_(lead, 'drop').map(function (z) { return z.toLowerCase(); });
   var vals = [];
   pricing.forEach(function (r) {
     if (homes.indexOf(String(r['Home zone']).toLowerCase()) >= 0 && offs.indexOf(String(r['Office zone']).toLowerCase()) >= 0) {
@@ -29,30 +35,52 @@ function handoverPool_(p) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var shP = ss.getSheetByName('Pools'), pool = shP ? rows_('Pools').filter(function (r) { return String(r['Pool ID']) === poolId; })[0] : null;
     if (!pool) return { ok: false, error: 'Pool not found: ' + poolId };
-    if (String(pool['Status']).toLowerCase() !== 'open') return { ok: false, error: 'Only an open pool can be handed over' };
+    /* open OR approved. The approval gate made approved the normal state of a pool
+       the office is happy with, so insisting on open here would block the very
+       pools most ready to become cabs. Anything else (handed, dismissed, closed)
+       is still refused by name. */
+    var poolSt = String(pool['Status']).toLowerCase();
+    if (poolSt !== 'open' && poolSt !== 'approved') {
+      return { ok: false, error: 'Only an open or approved pool can be handed over (this one is ' + (poolSt || 'blank') + ')' };
+    }
     var j; try { j = JSON.parse(String(pool['Riders'] || '{}')); } catch (e) { return { ok: false, error: 'Pool record is unreadable' }; }
     var seater = Number(pool['Seater']), members = j.members || [], leg = j.leg;
 
-    /* A seat may be shared by riders who travel on different weekdays. The only hard
-       rule is that no seat is double-booked on the same weekday.
-       This replaces the old requirement that every seat x weekday cell be filled.
-       Under that rule a pool of riders who all travel Mon-Wed covered 12 of 20
-       seat-days and could NEVER be handed over, however many riders joined, because
-       Thursday and Friday had no demand to fill them. */
+    /* A pool is full when every seat is taken and no two riders hold the same seat on
+       the same day. It is NOT required that every seat is occupied on all five weekdays:
+       a rider who travels Monday to Wednesday has bought a seat for Monday to Wednesday,
+       and demanding seater x 5 seat-days refused pools the board correctly showed as
+       full — four riders at three days each is twelve of twenty, and the handover died
+       with no visible reason. Part-week seats are the product, not an incomplete pool. */
     var cells = {}, clash = false, clashAt = '';
+    var seats = {};
     members.forEach(function (m) {
+      seats[m.seat] = true;
       (m.days || []).forEach(function (d) {
         var k = m.seat + '|' + d;
-        if (cells[k]) { clash = true; clashAt = 'seat ' + m.seat + ' on ' + d; }
+        if (cells[k]) { clash = true; if (!clashAt) clashAt = 'seat ' + m.seat + ' on ' + d; }
         cells[k] = true;
       });
     });
-    var covered = Object.keys(cells).length;
     if (clash) return { ok: false, error: 'Two riders hold the same seat on the same day (' + clashAt + ')' };
-    if (!covered) return { ok: false, error: 'This pool has no rider travelling on any weekday' };
+
+    var seatsTaken = Object.keys(seats).length;
+    if (seatsTaken !== seater) {
+      return { ok: false, error: 'Pool is not full: ' + seatsTaken + ' of ' + seater + ' seats taken' };
+    }
+    /* Every seat must carry at least one travelling day, or it is a seat in name only. */
+    var emptySeats = [];
+    Object.keys(seats).forEach(function (s) {
+      var any = members.some(function (m) { return String(m.seat) === String(s) && (m.days || []).length; });
+      if (!any) emptySeats.push(s);
+    });
+    if (emptySeats.length) {
+      return { ok: false, error: 'Seat ' + emptySeats.join(', ') + ' has no travelling days booked' };
+    }
+    var covered = Object.keys(cells).length;
 
     var routes = rows_('Routes'), route = routes.filter(function (r) { return String(r['RouteID']) === String(j.routeId); })[0];
-    if (!route || String(route['Status'] || '').trim().toLowerCase() !== 'approved') return { ok: false, error: 'The route for this pool is no longer approved' };
+    if (!route || String(route['Status']) !== 'approved') return { ok: false, error: 'The route for this pool is no longer approved' };
     var zones = routeZoneLists_(), lim = routeLimits_(), pricing = rows_('Pricing');
     var inCabs = {};
     rows_('Cabs').forEach(function (c) {
@@ -60,49 +88,17 @@ function handoverPool_(p) {
       try { JSON.parse(String(c['RidersJSON'] || '[]')).forEach(function (x) { if (x && x.cus) inCabs[x.cus + '|' + c['Leg'] + '|' + normTimeStr_(String(c['Time']))] = true; }); } catch (e) {}
     });
     var total = 0, riders = [], problems = [];
-    var scoreMembersByRef = {};
-    if (pool['ScoreJSON']) {
-      try {
-        var sj = JSON.parse(String(pool['ScoreJSON']));
-        (sj.members || []).forEach(function (sm) {
-          if (sm && sm.ref) scoreMembersByRef[String(sm.ref)] = sm;
-        });
-      } catch (e) {}
-    }
     members.forEach(function (m) {
-      var mRef = String(m.ref || '').trim();
-      var lead = rows_('Leads').filter(function (l) { return String(l['Ref'] || '').trim() === mRef; })[0];
-      if (!lead) { problems.push(mRef + ': rider not found'); return; }
-      if (String(lead['Status']).trim().toLowerCase() !== 'filling') { problems.push(mRef + ': status is ' + lead['Status'] + ', not filling'); return; }
-      if (inCabs[mRef + '|' + leg + '|' + j.time]) { problems.push(mRef + ': already in a cab'); return; }
+      var lead = rows_('Leads').filter(function (l) { return String(l['Ref']) === m.ref; })[0];
+      if (!lead) { problems.push(m.ref + ': rider not found'); return; }
+      if (String(lead['Status']) !== 'filling') { problems.push(m.ref + ': status is ' + lead['Status'] + ', not filling'); return; }
+      if (inCabs[m.ref + '|' + leg + '|' + j.time]) { problems.push(m.ref + ': already in a cab'); return; }
       var rm = checkRouteMatch_(lead, leg, route, zones, lim);
-      if (!rm.ok) { problems.push(mRef + ': ' + rm.reason); return; }
+      if (!rm.ok) { problems.push(m.ref + ': ' + rm.reason); return; }
       var pr = priceFor_(lead, seater, pricing, zones);
-      if (!pr.ok) { problems.push(mRef + ': ' + pr.reason); return; }
-      var sm = scoreMembersByRef[mRef] || {};
-      var memberDays = (Array.isArray(m.days) && m.days.length)
-        ? m.days
-        : ((Array.isArray(sm.days) && sm.days.length) ? sm.days
-           : (typeof parseDaysFromLead_ === 'function' ? parseDaysFromLead_(lead) : []));
-      var memberTier = m.tier || sm.tier || (typeof riderTier_ === 'function' ? riderTier_(lead) : '');
-      var memberRide = String(lead['Ride'] || memberTier || '').trim();
-      var memberScore = (m.score !== undefined && m.score !== null)
-        ? m.score
-        : ((sm.score !== undefined && sm.score !== null) ? sm.score : null);
-      var memberTime = m.time || sm.time || (typeof parseTimeFromLead_ === 'function' ? parseTimeFromLead_(lead, leg) : (j.time || ''));
-      total += pr.perDay * memberDays.length;
-      riders.push({
-        cus: mRef,
-        name: lead['Name'] || '',
-        seat: 'Seat ' + m.seat,
-        days: memberDays,
-        ride: memberRide,
-        tier: memberTier,
-        score: memberScore,
-        time: memberTime,
-        st: 'none',
-        utr: ''
-      });
+      if (!pr.ok) { problems.push(m.ref + ': ' + pr.reason); return; }
+      total += pr.perDay * m.days.length;
+      riders.push({ cus: m.ref, seat: 'Seat ' + m.seat, st: 'none', utr: '' });
     });
     if (problems.length) return { ok: false, error: 'Cannot hand over: ' + problems.join('; ') };
 
@@ -112,11 +108,19 @@ function handoverPool_(p) {
     var handedAt = nowIso_();
     riders.forEach(function (r) { r.timerStart = handedAt; });
     var stops = routeStopsOf_(String(route['RouteID'])), last = stops.length ? String(stops[stops.length - 1]['Zone']) : '';
-    routeAppend_(shC, { CabID: cabId, PoolID: poolId, Leg: leg, Seater: seater, Time: String(pool['Login time'] || j.time || ''),
+    routeAppend_(shC, { CabID: cabId, PoolID: poolId, Leg: leg, Seater: seater, Time: String(pool['Login time']),
       Route: String(route['PickupZones']).split('|').join(' / ') + (last ? ' \u2192 ' + last : ''), Venue: last, Price: total,
       HandedAt: handedAt, Status: 'handed', RidersJSON: JSON.stringify(riders), AllottedDate: '' });
-    routeSetCells_(shP, rowNoByCol_(shP, 'Pool ID', poolId), { Status: 'handed' });
-    return { ok: true, cabId: cabId, poolId: poolId, price: total, riders: riders.length, handedAt: handedAt };
+    /* Handing over IS an act of the office, so it records the approval if one was
+       never given separately. Otherwise a handed pool would read as unapproved and
+       the rider link would hide a cab that genuinely exists. */
+    routeSetCells_(shP, rowNoByCol_(shP, 'Pool ID', poolId), {
+      Status: 'handed',
+      'Approved by': String(pool['Approved by'] || 'handover'),
+      'Approved at': String(pool['Approved at'] || handedAt)
+    });
+    return { ok: true, cabId: cabId, poolId: poolId, price: total, riders: riders.length,
+             handedAt: handedAt, seats: seater, seatDays: covered, seatDaysMax: seater * POOL_DAYS.length };
   } finally { lock.releaseLock(); }
 }
 
@@ -129,26 +133,51 @@ function setWaitlist_(p) {
     var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Leads');
     var n = sh ? rowNoByCol_(sh, 'Ref', ref) : -1;
     if (n < 0) return { ok: false, error: 'Rider not found: ' + ref };
-    var lead = rows_('Leads').filter(function (l) { return String(l['Ref'] || '').trim() === ref; })[0], cur = String(lead['Status'] || '').trim().toLowerCase();
+    var lead = rows_('Leads').filter(function (l) { return String(l['Ref']) === ref; })[0], cur = String(lead['Status']);
     if (cur === to) return { ok: true, ref: ref, status: to, unchanged: true };
     if (cur !== 'waitlist' && cur !== 'filling') return { ok: false, error: 'A rider with status "' + cur + '" cannot be moved here' };
     if (to === 'filling') {
       var z = routeZoneLists_();
-      if (!zonesFromLabel_(lead['Home'], z.pickup).length) return { ok: false, error: 'Home is not in an active pickup zone, so this rider cannot enter pooling' };
-      if (!zonesFromLabel_(lead['Office'], z.drop).length) return { ok: false, error: 'Office is not in an active drop zone, so this rider cannot enter pooling' };
+      if (!zonesForLead_(lead, 'pickup').length) return { ok: false, error: 'Home is not in an active pickup zone, so this rider cannot enter pooling' };
+      if (!zonesForLead_(lead, 'drop').length) return { ok: false, error: 'Office is not in an active drop zone, so this rider cannot enter pooling' };
     }
     routeSetCells_(sh, n, { Status: to, Updated: nowIso_() });
     return { ok: true, ref: ref, status: to };
   } finally { lock.releaseLock(); }
 }
 
+/**
+ * A zone is a circle: a centre and a radius. Without geometry the rider link cannot
+ * decide whether a dropped pin is in area, so lat, lng and radius are stored here and
+ * are the single source of truth for both panels. Geometry is optional on this call so
+ * an activate/deactivate toggle does not have to resend it; rows that have never been
+ * given a centre are reported by zonesMissingGeometry_ rather than silently treated as
+ * "nobody is in area".
+ */
 function setZone_(p) {
   var zone = String(p.zone || '').trim(), type = String(p.type || ''), active = String(p.active || '');
   if (!zone || (type !== 'Pickup' && type !== 'Drop') || (active !== 'Yes' && active !== 'No')) return { ok: false, error: 'zone, type (Pickup or Drop) and active (Yes or No) are required' };
+
+  var hasGeo = (p.lat !== undefined && p.lat !== null && p.lat !== '') ||
+               (p.lng !== undefined && p.lng !== null && p.lng !== '') ||
+               (p.radiusKm !== undefined && p.radiusKm !== null && p.radiusKm !== '');
+  var lat, lng, radiusKm;
+  if (hasGeo) {
+    lat = Number(p.lat); lng = Number(p.lng); radiusKm = Number(p.radiusKm);
+    /* Hyderabad sits near 17.4 N, 78.5 E, but the bounds below are deliberately the whole
+       globe minus nonsense: the product may well open in another city. */
+    if (!isFinite(lat) || lat < -90 || lat > 90) return { ok: false, error: 'lat must be a number between -90 and 90' };
+    if (!isFinite(lng) || lng < -180 || lng > 180) return { ok: false, error: 'lng must be a number between -180 and 180' };
+    if (!isFinite(radiusKm) || radiusKm <= 0 || radiusKm > 50) return { ok: false, error: 'radiusKm must be a number greater than 0 and no more than 50' };
+  }
+
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet(), sh = ss.getSheetByName('Zones') || ensureSheet_(ss, 'Zones');
+    /* A Zones tab created before geometry existed has no Lat/Lng/RadiusKm columns, and
+       without them the write below would be dropped on the floor. */
+    ensureColumns_(ss, 'Zones');
     var existing = rows_('Zones'), idx = -1;
     existing.forEach(function (r, i) { if (String(r['Zone']).toLowerCase() === zone.toLowerCase() && String(r['Type']) === type) idx = i; });
     if (active === 'No') {
@@ -157,9 +186,19 @@ function setZone_(p) {
          routeStopsOf_(String(r['RouteID'])).some(function (s) { return String(s['Zone']).toLowerCase() === zone.toLowerCase(); })); });
       if (inUse.length) return { ok: false, error: 'Zone is used by approved route(s): ' + inUse.map(function (r) { return r['RouteID']; }).join(', ') + '. Retire them first.' };
     }
-    if (idx >= 0) routeSetCells_(sh, idx + 2, { Active: active });
-    else routeAppend_(sh, { Zone: zone, Type: type, Active: active });
-    return { ok: true, zone: zone, type: type, active: active, created: idx < 0 };
+    if (idx >= 0) {
+      var patch = { Active: active };
+      if (hasGeo) { patch.Lat = lat; patch.Lng = lng; patch.RadiusKm = radiusKm; }
+      routeSetCells_(sh, idx + 2, patch);
+    } else {
+      var row = { Zone: zone, Type: type, Active: active };
+      if (hasGeo) { row.Lat = lat; row.Lng = lng; row.RadiusKm = radiusKm; }
+      routeAppend_(sh, row);
+    }
+    var out = { ok: true, zone: zone, type: type, active: active, created: idx < 0 };
+    if (hasGeo) { out.lat = lat; out.lng = lng; out.radiusKm = radiusKm; }
+    else if (idx < 0) out.warning = 'Zone created without a centre. Set its latitude, longitude and radius before riders can be matched to it.';
+    return out;
   } finally { lock.releaseLock(); }
 }
 
@@ -183,41 +222,292 @@ function setPrice_(p) {
   } finally { lock.releaseLock(); }
 }
 
+/* ============================================================================
+   APPROVAL GATE
+
+   A pool being full is a fact about seats. A pool being APPROVED is the
+   office's decision, and the two are not the same thing: the owner wants the
+   rider link to keep saying "3 of 4 seats filled" until a person has looked at
+   the pool and accepted it, even once the fourth seat is taken.
+
+   Before this, the rider link moved itself to "pool full" the moment seats
+   filled, because seats were the only signal the backend offered. Status now
+   carries the decision: open -> approved -> handed.
+
+   Handover is deliberately NOT gated on approval. Handing a pool to a cab is
+   itself an act of the office, and a stronger one; requiring two approvals
+   would be friction with nothing behind it. A handover records the approval if
+   it was never given separately.
+   ========================================================================= */
+
+/** Finds a Pools row by id. Returns { sh, rowNo, row } or null. */
+function poolRowOf_(poolId) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureColumns_(ss, 'Pools');
+  var sh = ensureSheet_(ss, 'Pools');
+  var all = rows_('Pools');
+  for (var i = 0; i < all.length; i++) {
+    if (String(all[i]['Pool ID']) === String(poolId)) {
+      return { sh: sh, rowNo: i + 2, row: all[i] };   // +2: header row, 1-based
+    }
+  }
+  return null;
+}
+
+function approvePool_(p) {
+  var poolId = String((p && p.poolId) || '').trim();
+  if (!poolId) return { ok: false, error: 'poolId is required' };
+  var by = String((p && p.by) || '').trim() || 'admin';
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy, try again' };
+  try {
+    var hit = poolRowOf_(poolId);
+    if (!hit) return { ok: false, error: 'No pool with id ' + poolId };
+
+    var st = String(hit.row['Status'] || '').toLowerCase();
+    if (st === 'handed') return { ok: false, error: 'Pool ' + poolId + ' is already handed over to a cab' };
+    if (st === 'dismissed' || st === 'closed' || st === 'inactive') {
+      return { ok: false, error: 'Pool ' + poolId + ' is ' + st + ' and cannot be approved' };
+    }
+    if (st === 'approved') return { ok: true, poolId: poolId, status: 'approved', alreadyApproved: true };
+
+    var j = {}; try { j = JSON.parse(String(hit.row['Riders'] || '{}')); } catch (e) {}
+    var members = j.members || [];
+    var seater = Number(hit.row['Seater']) || 0;
+    var seatsUsed = {};
+    members.forEach(function (m) { if (m && m.seat) seatsUsed[m.seat] = true; });
+    var taken = Object.keys(seatsUsed).length;
+
+    routeSetCells_(hit.sh, hit.rowNo, {
+      'Status': 'approved',
+      'Approved by': by,
+      'Approved at': nowIso_()
+    });
+
+    return {
+      ok: true,
+      poolId: poolId,
+      status: 'approved',
+      seater: seater,
+      seatsTaken: taken,
+      /* Stated plainly so the panel can warn rather than imply the pool was full. */
+      partial: seater > 0 && taken < seater,
+      riders: members.length
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Puts an approved pool back to open, so a mistaken approval can be undone. */
+function unapprovePool_(p) {
+  var poolId = String((p && p.poolId) || '').trim();
+  if (!poolId) return { ok: false, error: 'poolId is required' };
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy, try again' };
+  try {
+    var hit = poolRowOf_(poolId);
+    if (!hit) return { ok: false, error: 'No pool with id ' + poolId };
+
+    var st = String(hit.row['Status'] || '').toLowerCase();
+    if (st === 'handed') {
+      return { ok: false, error: 'Pool ' + poolId + ' is already a cab; dismiss the cab instead' };
+    }
+    if (st !== 'approved') return { ok: false, error: 'Pool ' + poolId + ' is not approved (it is ' + (st || 'blank') + ')' };
+
+    routeSetCells_(hit.sh, hit.rowNo, { 'Status': 'open', 'Approved by': '', 'Approved at': '' });
+    return { ok: true, poolId: poolId, status: 'open' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+   EVENING-LEG OFFER
+
+   The situation this exists for: a rider needs a morning cab and an evening cab.
+   The morning one is nearly full, but it cannot be confirmed while this rider's
+   evening seat is unsettled, so one rider holds up three others.
+
+   Selection already prefers one-way riders (CHAIN_PENALTY_KM_ in Pooling.gs),
+   but preference alone cannot resolve a pool that is ALREADY stuck. Then the
+   rider has to be asked, and there are only three honest answers:
+
+     'timing'  move to a time where both legs can be filled
+     'morning' take the morning cab now and wait separately for an evening seat
+     'wait'    hold both legs together until an evening cab fills
+
+   The office puts the question (offerLegChoice_). The rider answers it
+   (setLegChoice_). Neither one decides for the other, and nothing is pooled or
+   confirmed off the back of it: the answer is recorded against the lead so the
+   planner and the panel can see what the rider agreed to.
+   ========================================================================= */
+
+var LEG_CHOICES_ = ['timing', 'morning', 'wait'];
+
+/** Admin: record that the three options were put to this rider. */
+function offerLegChoice_(p) {
+  var ref = String((p && p.ref) || '').trim();
+  if (!ref) return { ok: false, error: 'ref is required' };
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy, try again' };
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureColumns_(ss, 'Leads');
+    var sh = ss.getSheetByName('Leads');
+    if (!sh) return { ok: false, error: 'Leads tab is missing' };
+    var rowNo = rowNoByCol_(sh, 'Ref', ref);
+    if (!rowNo) return { ok: false, error: 'No rider with ref ' + ref };
+
+    routeSetCells_(sh, rowNo, { 'Leg offer': nowIso_() });
+    return { ok: true, ref: ref, offered: true, options: LEG_CHOICES_ };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Rider: record which of the three they chose.
+ * Public, so it proves who is asking the same way riderStatus_ does — ref plus
+ * the last ten digits of the WhatsApp number on their own row. Without that a
+ * bare ref would let anyone answer on anyone's behalf.
+ */
+function setLegChoice_(p) {
+  var ref = String((p && p.ref) || '').trim();
+  var digits = String((p && p.phone) || '').replace(/\D/g, '').slice(-10);
+  var choice = String((p && p.choice) || '').trim().toLowerCase();
+
+  if (!ref || digits.length < 10) return { ok: false, error: 'ref and phone are required' };
+  if (LEG_CHOICES_.indexOf(choice) < 0) {
+    return { ok: false, error: 'choice must be one of: ' + LEG_CHOICES_.join(', ') };
+  }
+
+  var lead = rows_('Leads').filter(function (l) { return String(l['Ref']) === ref; })[0];
+  if (!lead || String(lead['WhatsApp']).replace(/\D/g, '').slice(-10) !== digits) {
+    return { ok: false, error: 'No matching rider' };
+  }
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'Busy, try again' };
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureColumns_(ss, 'Leads');
+    var sh = ss.getSheetByName('Leads');
+    var rowNo = rowNoByCol_(sh, 'Ref', ref);
+    if (!rowNo) return { ok: false, error: 'No rider with ref ' + ref };
+
+    routeSetCells_(sh, rowNo, { 'Leg choice': choice, 'Leg choice at': nowIso_() });
+
+    /* 'morning' is the only answer that changes what the rider is asking for: they
+       have released the evening leg, so the planner should stop treating them as a
+       two-leg rider. The logout time is cleared for that reason, and only then. */
+    if (choice === 'morning' && String(lead['Logout time'] || '').trim()) {
+      routeSetCells_(sh, rowNo, { 'Logout time': '' });
+    }
+
+    return { ok: true, ref: ref, choice: choice, releasedEveningLeg: choice === 'morning' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /* ---------------- Rider Panel status (public, but only for the rider whose ref AND phone match) ---------------- */
 function riderStatus_(p) {
   var ref = String(p.ref || '').trim(), digits = String(p.phone || '').replace(/\D/g, '').slice(-10);
   if (!ref || digits.length < 10) return { ok: false, error: 'ref and phone are required' };
-  var lead = rows_('Leads').filter(function (l) { return String(l['Ref'] || '').trim() === ref; })[0];
+  var lead = rows_('Leads').filter(function (l) { return String(l['Ref']) === ref; })[0];
   if (!lead || String(lead['WhatsApp']).replace(/\D/g, '').slice(-10) !== digits) return { ok: false, error: 'No matching rider' };
   var sched = rows_('ScheduledCabs'), cabs = [];
   rows_('Cabs').forEach(function (c) {
     var arr; try { arr = JSON.parse(String(c['RidersJSON'] || '[]')); } catch (e) { return; }
-    var seat = arr.filter(function (x) { return x && String(x.cus || '').trim() === ref; })[0];
+    var seat = arr.filter(function (x) { return x && String(x.cus) === ref; })[0];
     if (!seat) return;
     var dismissed = String(c['Status']).toLowerCase() === 'dismissed';
     var h = seat.timerStart ? (Date.now() - Date.parse(seat.timerStart)) / 3600000 : null;
     var al = dismissed ? null : sched.filter(function (s) { return String(s['CabID']) === String(c['CabID']); })[0];
+    /* How many seats this cab actually holds and how many are actually taken. The rider
+       link needs these to draw the seat row honestly: without them it had nothing to go
+       on and painted every other seat as "Booked", telling a rider their cab was full
+       when nobody else was in it. Counts only — never another rider's name or number. */
+    var seatsTotal = Number(c['Seater']) || arr.length || 0;
+    var seatsTaken = arr.filter(function (x) { return x && x.cus; }).length;
+    var seatsPaid  = arr.filter(function (x) { return x && String(x.st || '').toLowerCase() === 'verified'; }).length;
+
     cabs.push({ cabId: c['CabID'], leg: c['Leg'], time: c['Time'], route: c['Route'], cabStatus: c['Status'], seat: seat.seat || '', payment: seat.st || '',
+      seatsTotal: seatsTotal, seatsTaken: seatsTaken, seatsPaid: seatsPaid,
       timerStart: seat.timerStart || '', hoursLeft: h === null || isNaN(h) ? null : Math.max(0, Math.round((24 - h) * 10) / 10),
       allotment: al ? { driverName: al['DriverName'], driverPhone: al['DriverPhone'], plate: al['VehiclePlate'], cabType: al['CabType'],
         otpMorning: al['OTPMorning'], otpEvening: al['OTPEvening'], startDate: al['StartDate'], endDate: al['EndDate'] } : null });
   });
-  var cfg = (typeof settingsMap_ === 'function') ? settingsMap_() : {};
-  var rebookOpen = String(cfg['REBOOK_OPEN'] || '').trim().toLowerCase() === 'true';
-  var rebookRow = null;
-  try {
-    var rbRows = rows_('Rebooking').filter(function (r) { return String(r['Ref'] || '').trim() === ref; });
-    if (rbRows.length) rebookRow = rbRows[rbRows.length - 1];
-  } catch (e) {}
-  var openSos = [];
-  try {
-    openSos = rows_('SOS').filter(function (s) {
-      return String(s['Ref'] || '').trim() === ref && String(s['Status'] || '').toLowerCase() === 'open';
+  /* Which pool, if any, the office has put this rider in, and how full it is.
+     Without this the rider link had no way to tell "nobody has pooled you yet" from
+     "your pool is full", so it let the rider decide — and a rider who pressed a button
+     was shown a full pool and a confirmed cab that did not exist. Pooling is the
+     office's decision, and this is how the link is told what that decision was.
+     Counts and status only; never another rider's name, number or reference. */
+  var pools = [];
+  rows_('Pools').forEach(function (pr) {
+    var j; try { j = JSON.parse(String(pr['Riders'] || '{}')); } catch (e) { return; }
+    var members = j.members || (Array.isArray(j) ? j : []);
+    var mine = members.filter(function (m) { return m && String(m.ref) === ref; })[0];
+    if (!mine) return;
+    var seater = Number(pr['Seater']) || 0;
+    var taken = members.filter(function (m) { return m && m.ref; }).length;
+    var seatsUsed = {};
+    members.forEach(function (m) { if (m && m.seat) seatsUsed[m.seat] = true; });
+    var status = String(pr['Status'] || '').toLowerCase();
+    pools.push({
+      poolId: String(pr['Pool ID'] || ''),
+      leg: String(j.leg || ''),
+      time: String(pr['Login time'] || j.time || ''),
+      seater: seater,
+      seatsTaken: Object.keys(seatsUsed).length || taken,
+      riders: taken,
+      mySeat: mine.seat || '',
+      myDays: mine.days || [],
+      status: status,
+      /* "full" is a statement about seats and nothing else. It is NOT on its own
+         enough to tell a rider their pool is full: see "approved" below. */
+      full: seater > 0 && Object.keys(seatsUsed).length >= seater,
+      /* The office's decision, which is a separate thing from the seat count. The
+         rider link may only say "your pool is full" or "your cab is confirmed"
+         once this is true, however many seats are taken. A handed pool is
+         approved by implication: a cab exists. */
+      approved: (status === 'approved' || status === 'handed'),
+      approvedAt: String(pr['Approved at'] || ''),
+      seatsLeft: Math.max(0, seater - (Object.keys(seatsUsed).length || taken)),
+      /* An estimate of the remaining wait, extrapolated from how fast THIS pool has
+         actually filled: if two seats took six days, two more are likely to take
+         about six. Null when there is nothing to extrapolate from, and the rider
+         link says nothing rather than inventing a date. */
+      etaDays: (function () {
+        var createdMs = Date.parse(String(pr['Created'] || ''));
+        var used = Object.keys(seatsUsed).length || taken;
+        var left = seater - used;
+        if (!isFinite(createdMs) || used <= 0 || left <= 0 || seater <= 0) return null;
+        var ageDays = (Date.now() - createdMs) / 86400000;
+        if (!(ageDays > 0)) return null;
+        var est = Math.ceil((ageDays / used) * left);
+        return est > 0 && est < 400 ? est : null;
+      })(),
+      /* The office has handed this pool over to a real cab. */
+      handed: status === 'handed'
     });
-  } catch (e) {}
+  });
+
   return {
-    ok: true, ref: ref, status: String(lead['Status']), pay: payStatus_(ref), cabs: cabs,
-    rebookOpen: rebookOpen, rebook: rebookRow, openSosCount: openSos.length
+    ok: true, ref: ref, status: String(lead['Status']), pay: payStatus_(ref),
+    cabs: cabs, pools: pools,
+    /* The evening-leg question, if it has been put to this rider. The link shows
+       the three options while offered is true and choice is still blank. */
+    legOffer: {
+      offered: !!String(lead['Leg offer'] || '').trim(),
+      choice: String(lead['Leg choice'] || '').trim().toLowerCase(),
+      bothLegs: !!(String(lead['Login time'] || '').trim() && String(lead['Logout time'] || '').trim())
+    }
   };
 }
 
@@ -228,23 +518,6 @@ function triggerStatus_() {
     note: t.length === 0 ? 'Missing: run setup() once from the Apps Script editor.' : t.length > 1 ? 'Duplicates found: remove extras in Triggers.' : '' };
 }
 
-function findActiveCabForRider_(ref) {
-  ref = String(ref || '').trim();
-  if (!ref) return '';
-  var hit = '';
-  try {
-    rows_('Cabs').forEach(function (c) {
-      if (hit || String(c['Status'] || '').toLowerCase() === 'dismissed') return;
-      var arr = [];
-      try { arr = JSON.parse(String(c['RidersJSON'] || '[]')); } catch (e) {}
-      if (arr.some(function (x) { return x && String(x.cus || '').trim() === ref && String(x.st || '').toLowerCase() !== 'vacant'; })) {
-        hit = String(c['CabID'] || '').trim();
-      }
-    });
-  } catch (e) {}
-  return hit;
-}
-
 /* ---------------- Rider check-in/check-out persistence ---------------- */
 function recordRideEvent_(p) {
   var ref = String(p.ref || '').trim();
@@ -253,17 +526,16 @@ function recordRideEvent_(p) {
   if (!ref || digits.length < 10 || !event) {
     return { ok: false, error: 'ref, phone, and event are required' };
   }
-  if (['checkin', 'checkout', 'onride', 'done', 'sos'].indexOf(event) < 0) {
-    return { ok: false, error: 'Invalid event type. Supported: checkin, checkout, sos' };
+  if (['checkin', 'checkout', 'onride', 'done'].indexOf(event) < 0) {
+    return { ok: false, error: 'Invalid event type. Supported: checkin, checkout' };
   }
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    var lead = rows_('Leads').filter(function (l) { return String(l['Ref'] || '').trim() === ref; })[0];
+    var lead = rows_('Leads').filter(function (l) { return String(l['Ref']) === ref; })[0];
     if (!lead || String(lead['WhatsApp']).replace(/\D/g, '').slice(-10) !== digits) {
       return { ok: false, error: 'No matching rider' };
     }
-    var cabId = String(p.cabId || '').trim() || findActiveCabForRider_(ref);
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var shEvents = ss.getSheetByName('RideEvents') || ensureSheet_(ss, 'RideEvents');
     var evId = 'EV-' + Date.now().toString(36).toUpperCase();
@@ -271,259 +543,13 @@ function recordRideEvent_(p) {
     routeAppend_(shEvents, {
       'EventID': evId,
       'Ref': ref,
-      'CabID': cabId,
       'Name': lead['Name'] || '',
       'Phone': lead['WhatsApp'] || '',
       'Event': event,
       'Timestamp': now,
       'Status': 'recorded'
     });
-    return { ok: true, eventId: evId, ref: ref, cabId: cabId, event: event, recordedAt: now };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-/* ---------------- SOS safety workflow (rider + admin) ---------------- */
-function raiseSos_(p) {
-  var ref = String(p.ref || '').trim();
-  var digits = String(p.phone || '').replace(/\D/g, '').slice(-10);
-  if (!ref || digits.length < 10) return { ok: false, error: 'ref and phone are required' };
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var lead = rows_('Leads').filter(function (l) { return String(l['Ref'] || '').trim() === ref; })[0];
-    if (!lead || String(lead['WhatsApp']).replace(/\D/g, '').slice(-10) !== digits) {
-      return { ok: false, error: 'No matching rider' };
-    }
-    var cabId = String(p.cabId || '').trim() || findActiveCabForRider_(ref);
-    var tripId = String(p.tripId || (cabId ? 'TRIP-' + cabId : '')).trim();
-    var where = String(p.where || lead['Home'] || 'Last known trip position').trim();
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var shSos = ss.getSheetByName('SOS') || ensureSheet_(ss, 'SOS');
-    var sosId = uniqueId_('SOS', 'SOS', 'SosID');
-    var now = nowIso_();
-    routeAppend_(shSos, {
-      'SosID': sosId,
-      'TripID': tripId,
-      'CabID': cabId,
-      'Ref': ref,
-      'Name': lead['Name'] || '',
-      'Phone': String(lead['WhatsApp'] || ''),
-      'Where': where,
-      'Lat': p.lat !== undefined ? p.lat : '',
-      'Lng': p.lng !== undefined ? p.lng : '',
-      'RaisedBy': 'rider',
-      'RaisedAt': now,
-      'Status': 'open',
-      'ResolvedAt': '',
-      'ResolvedBy': '',
-      'Note': String(p.note || '').trim()
-    });
-    return { ok: true, sosId: sosId, ref: ref, cabId: cabId, tripId: tripId, status: 'open', raisedAt: now };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function adminRaiseSos_(p) {
-  var cabId = String(p.cabId || '').trim();
-  var tripId = String(p.tripId || (cabId ? 'TRIP-' + cabId : '')).trim();
-  var ref = String(p.ref || '').trim();
-  if (!cabId && !ref) return { ok: false, error: 'cabId or ref is required' };
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var leads = rows_('Leads');
-    if (!ref && cabId) {
-      var cab = rows_('Cabs').filter(function (c) { return String(c['CabID']).trim() === cabId; })[0];
-      if (cab) {
-        try {
-          var arr = JSON.parse(String(cab['RidersJSON'] || '[]'));
-          var active = arr.filter(function (x) { return x && x.cus && String(x.st || '').toLowerCase() !== 'vacant'; })[0];
-          if (active) ref = String(active.cus).trim();
-        } catch (e) {}
-      }
-    }
-    var lead = ref ? leads.filter(function (l) { return String(l['Ref'] || '').trim() === ref; })[0] : null;
-    var shSos = ss.getSheetByName('SOS') || ensureSheet_(ss, 'SOS');
-    var sosId = uniqueId_('SOS', 'SOS', 'SosID');
-    var now = nowIso_();
-    routeAppend_(shSos, {
-      'SosID': sosId,
-      'TripID': tripId,
-      'CabID': cabId,
-      'Ref': ref,
-      'Name': lead ? (lead['Name'] || '') : '',
-      'Phone': lead ? String(lead['WhatsApp'] || '') : '',
-      'Where': String(p.where || (lead && lead['Home']) || 'Last known position').trim(),
-      'Lat': p.lat !== undefined ? p.lat : '',
-      'Lng': p.lng !== undefined ? p.lng : '',
-      'RaisedBy': String(p.by || 'panel').trim(),
-      'RaisedAt': now,
-      'Status': 'open',
-      'ResolvedAt': '',
-      'ResolvedBy': '',
-      'Note': String(p.note || '').trim()
-    });
-    return { ok: true, sosId: sosId, cabId: cabId, tripId: tripId, ref: ref, status: 'open', raisedAt: now };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function resolveSos_(p) {
-  var sosId = String(p.sosId || '').trim();
-  if (!sosId) return { ok: false, error: 'sosId is required' };
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var shSos = ss.getSheetByName('SOS');
-    if (!shSos) return { ok: false, error: 'No SOS records found.' };
-    var rowNo = rowNoByCol_(shSos, 'SosID', sosId);
-    if (rowNo < 0) return { ok: false, error: 'SOS not found: ' + sosId };
-    var now = nowIso_();
-    var upd = {
-      'Status': 'resolved',
-      'ResolvedAt': now,
-      'ResolvedBy': String(p.by || 'Admin').trim()
-    };
-    if (p.note !== undefined && String(p.note).trim()) upd['Note'] = String(p.note).trim();
-    routeSetCells_(shSos, rowNo, upd);
-    return { ok: true, sosId: sosId, status: 'resolved', resolvedAt: now };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-/* ---------------- Rebooking persistence (next-week continuity) ---------------- */
-function requestRebook_(p) {
-  var ref = String(p.ref || '').trim();
-  var digits = String(p.phone || '').replace(/\D/g, '').slice(-10);
-  if (!ref || digits.length < 10) return { ok: false, error: 'ref and phone are required' };
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var lead = rows_('Leads').filter(function (l) { return String(l['Ref'] || '').trim() === ref; })[0];
-    if (!lead || String(lead['WhatsApp']).replace(/\D/g, '').slice(-10) !== digits) {
-      return { ok: false, error: 'No matching rider' };
-    }
-    var action = String(p.action || p.status || 'requested').trim().toLowerCase();
-    var cfg = (typeof settingsMap_ === 'function') ? settingsMap_() : {};
-    var isUnlocked = String(cfg['REBOOK_OPEN'] || '').trim().toLowerCase() === 'true';
-    var changeType = String(p.changeType || p.change || (action === 'keep' ? 'none' : 'timing')).trim();
-    var status = (action === 'requested' && !isUnlocked) ? 'requested'
-               : (action === 'keep' || changeType === 'none') ? 'ready'
-               : 'review';
-    var cabId = String(p.cabId || '').trim() || findActiveCabForRider_(ref);
-    var leg = String(p.leg || 'login').trim().toLowerCase();
-    var was = String(p.was || (leg === 'logout' ? (lead['Logout time'] || '') : (lead['Login time'] || ''))).trim();
-    var nowStr = String(p.now || p.newTime || was).trim();
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var shRb = ss.getSheetByName('Rebooking') || ensureSheet_(ss, 'Rebooking');
-    var rbId = uniqueId_('RB', 'Rebooking', 'RebookID');
-    var ts = nowIso_();
-    routeAppend_(shRb, {
-      'RebookID': rbId,
-      'Ref': ref,
-      'Name': lead['Name'] || '',
-      'CabID': cabId,
-      'Leg': leg,
-      'ChangeType': changeType,
-      'Was': was,
-      'Now': nowStr,
-      'NewTime': String(p.newTime || '').trim(),
-      'NewDays': String(p.newDays || '').trim(),
-      'NewSeater': p.newSeater ? String(p.newSeater) : '',
-      'Status': status,
-      'RequestedAt': ts,
-      'UpdatedAt': ts
-    });
-    return { ok: true, rebookId: rbId, ref: ref, cabId: cabId, status: status, unlocked: isUnlocked };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function sendRebookToPooling_(p) {
-  var ref = String(p.ref || '').trim();
-  var cabId = String(p.cabId || '').trim();
-  if (!ref && !cabId) return { ok: false, error: 'ref or cabId is required' };
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var shLeads = ss.getSheetByName('Leads');
-    var shRb = ss.getSheetByName('Rebooking') || ensureSheet_(ss, 'Rebooking');
-    var rbRows = rows_('Rebooking');
-    var leads = rows_('Leads');
-    var sentRefs = [];
-    var now = nowIso_();
-
-    function queueRider(rRef, rbRow) {
-      rRef = String(rRef || '').trim();
-      if (!rRef || sentRefs.indexOf(rRef) >= 0) return;
-      var lRowNo = rowNoByCol_(shLeads, 'Ref', rRef);
-      if (lRowNo > 0) {
-        var updLead = { 'Status': 'filling', 'Updated': now_() };
-        if (rbRow) {
-          var leg = String(rbRow['Leg'] || 'login').toLowerCase();
-          if (String(rbRow['NewTime'] || '').trim()) {
-            updLead[leg === 'logout' ? 'Logout time' : 'Login time'] = String(rbRow['NewTime']).trim();
-          }
-          if (String(rbRow['NewDays'] || '').trim()) {
-            updLead['Days'] = String(rbRow['NewDays']).trim();
-          }
-          if (rbRow['NewSeater']) {
-            updLead['Seater'] = Number(rbRow['NewSeater']) || 4;
-          }
-        }
-        routeSetCells_(shLeads, lRowNo, updLead);
-        sentRefs.push(rRef);
-      }
-      rbRows.forEach(function (rr) {
-        if (String(rr['Ref'] || '').trim() === rRef && String(rr['Status'] || '').toLowerCase() !== 'sent') {
-          var rNo = rowNoByCol_(shRb, 'RebookID', rr['RebookID']);
-          if (rNo > 0) routeSetCells_(shRb, rNo, { 'Status': 'sent', 'UpdatedAt': now });
-        }
-      });
-    }
-
-    if (ref) {
-      var latest = rbRows.filter(function (r) { return String(r['Ref'] || '').trim() === ref; }).pop() || null;
-      queueRider(ref, latest);
-    } else if (cabId) {
-      var cab = rows_('Cabs').filter(function (c) { return String(c['CabID'] || '').trim() === cabId; })[0];
-      if (!cab) return { ok: false, error: 'Cab not found: ' + cabId };
-      var riders = [];
-      try { riders = JSON.parse(String(cab['RidersJSON'] || '[]')); } catch (e) {}
-      var changedRefs = {};
-      rbRows.forEach(function (rr) {
-        if (String(rr['CabID'] || '').trim() === cabId && String(rr['Status'] || '').toLowerCase() !== 'sent') {
-          var chType = String(rr['ChangeType'] || '').toLowerCase();
-          if (chType && chType !== 'none') changedRefs[String(rr['Ref'] || '').trim()] = rr;
-        }
-      });
-      riders.forEach(function (r) {
-        var rRef = String(r && r.cus || '').trim();
-        if (!rRef || String(r.st || '').toLowerCase() === 'vacant') return;
-        // Skip riders who asked to move to a different slot; keep staying riders on this cab's next-week pool
-        if (changedRefs[rRef]) return;
-        queueRider(rRef, null);
-      });
-      // Mark any pending cab rebooking rows sent
-      rbRows.forEach(function (rr) {
-        if (String(rr['CabID'] || '').trim() === cabId && String(rr['Status'] || '').toLowerCase() !== 'sent' &&
-            String(rr['ChangeType'] || '').toLowerCase() === 'none') {
-          var rNo = rowNoByCol_(shRb, 'RebookID', rr['RebookID']);
-          if (rNo > 0) routeSetCells_(shRb, rNo, { 'Status': 'sent', 'UpdatedAt': now });
-        }
-      });
-    }
-
-    return { ok: true, sentRefs: sentRefs, count: sentRefs.length };
+    return { ok: true, eventId: evId, ref: ref, event: event, recordedAt: now };
   } finally {
     lock.releaseLock();
   }
