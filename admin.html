@@ -15843,6 +15843,23 @@ function srvGroupDetail(g, gi){
     if(!pend) h+='<div style="font-size:11px;opacity:.7">Press Replace beside a rider above to see what each of these would do to the run.</div>';
   }
 
+  // --- the score, broken into the three terms that made it
+  if(g.score!=null && g.scoreParts){
+    var sp=g.scoreParts;
+    var bar=function(got,max,label){
+      var pct=max?Math.round(100*got/max):0;
+      return '<div style="display:flex;gap:8px;align-items:center;margin:2px 0;font-size:12px">'+
+        '<span style="width:108px">'+esc(label)+'</span>'+
+        '<span style="flex:0 0 120px;height:7px;background:#eee;border-radius:4px;overflow:hidden">'+
+          '<span style="display:block;height:100%;width:'+pct+'%;background:'+(pct>=70?'#2e7d32':pct>=40?'#9a6400':'#B42323')+'"></span></span>'+
+        '<span style="opacity:.8">'+esc(got)+' of '+esc(max)+'</span></div>';
+    };
+    h+='<div style="font-size:12px;font-weight:600;margin:10px 0 4px">Score '+esc(g.score)+' / 100</div>'+
+       bar(sp.dist,50,'Distance')+bar(sp.cover,30,'Week coverage')+bar(sp.round,20,'Round trip')+
+       (g.detourFactor!=null?'<div style="font-size:11px;opacity:.75">The cab runs '+esc(g.detourFactor)+'x the longest single rider\'s own journey. 1.0 is as good as it gets; 2.0 scores nothing.</div>':'')+
+       ((g.scoreNotes||[]).length?'<div style="font-size:11px;opacity:.8;margin-top:3px">'+g.scoreNotes.map(esc).join(' · ')+'</div>':'');
+  }
+
   // --- criterion 3: who is holding this pool up, and what to ask them
   var risk=(g.eveningRisk||[]).filter(function(x){ return refs.indexOf(x.ref)>=0; });
   if(risk.length){
@@ -15898,10 +15915,15 @@ function srvPlanCard(){
     g.forEach(function(x,i){
       var refs=srvRefs(i);
       var open=(s.open===i);
+      /* How many cabs this slot produced, so "cab 2 of 3" reads as one slot split
+         across cabs rather than three pools that look the same. */
+      var sameSlot=g.filter(function(y){ return y.leg===x.leg && y.time===x.time && y.seater===x.seater; }).length;
       h+='<div style="display:flex;gap:10px;align-items:center;margin-top:7px;flex-wrap:wrap"><span>'+
-        esc(x.routeId)+' · '+esc(x.leg)+' · '+esc(x.time)+' · '+esc(x.seater)+' seater · '+
+        esc(x.routeId)+' · '+esc(x.leg)+' · '+esc(x.time)+' · '+esc(x.seater)+' seater'+
+        (sameSlot>1?' · <b>cab '+esc(x.cabNo||1)+' of '+esc(sameSlot)+'</b>':'')+' · '+
         refs.length+' rider'+(refs.length===1?'':'s')+
         (x.full?' · <b>full</b>':' · partial')+
+        (x.score!=null?' · <b>'+esc(x.score)+'/100</b>':'')+
         (x.totalKm!=null?' · '+esc(x.totalKm)+' km':'')+
         (x.twoLegCount?' · '+esc(x.twoLegCount)+' owe an evening leg':'')+
         ((x.bench||[]).length?' · '+esc((x.bench||[]).length)+' waiting':'')+
