@@ -91,7 +91,9 @@ function handoverPool_(p) {
     members.forEach(function (m) {
       var lead = rows_('Leads').filter(function (l) { return String(l['Ref']) === m.ref; })[0];
       if (!lead) { problems.push(m.ref + ': rider not found'); return; }
-      if (String(lead['Status']) !== 'filling') { problems.push(m.ref + ': status is ' + lead['Status'] + ', not filling'); return; }
+      /* Third copy of the poolable-status rule, now sharing the one definition in
+         Pooling.gs so plan, commit and handover cannot drift apart again. */
+      if (!isPoolableStatus_(lead['Status'])) { problems.push(m.ref + ': status is ' + lead['Status'] + ', must be ' + POOLABLE_STATUSES_.join(' or ')); return; }
       if (inCabs[m.ref + '|' + leg + '|' + j.time]) { problems.push(m.ref + ': already in a cab'); return; }
       var rm = checkRouteMatch_(lead, leg, route, zones, lim);
       if (!rm.ok) { problems.push(m.ref + ': ' + rm.reason); return; }

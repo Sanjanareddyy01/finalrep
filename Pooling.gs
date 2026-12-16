@@ -126,6 +126,25 @@ function haversineDistKm_(lat1, lon1, lat2, lon2) {
   return R * c;
 }
 
+/* ----------------------------------------------------------------------------
+   WHICH REGISTRATIONS CAN BE POOLED
+
+   One definition, used by the planner, the committer and the handover. These
+   three used to carry the rule separately and had already drifted: all three
+   accepted only 'filling', while the candidate matcher in Code.gs accepted
+   'filling' or 'confirmed'. The visible effect was that a rider who had
+   CONFIRMED their booking was quietly less poolable than one still filling in
+   the form, and the panel gave no reason, so it read as a pooling failure.
+
+   'confirmed' belongs here: the rider has committed and is waiting for a cab.
+   'timings' does not: that registration is still being filled in.
+   -------------------------------------------------------------------------- */
+var POOLABLE_STATUSES_ = ['filling', 'confirmed'];
+
+function isPoolableStatus_(st) {
+  return POOLABLE_STATUSES_.indexOf(String(st || '').trim().toLowerCase()) >= 0;
+}
+
 /* ============================================================================
    DETOUR ENGINE  —  criterion 2 ("who adds the least distance") and the
    one-way preference from criterion 3.
@@ -311,6 +330,9 @@ function poolPlan_(p) {
   var lim = routeLimits_();
 
   var skippedByStatus = { waitlist: 0 };
+  /* Leads the planner never considered, with the reason. Reported so the Pooling
+     tab can say why a registration is absent instead of leaving a silent gap. */
+  var skipped = [];
   var candidates = [];
 
   // Exclude riders already allocated in open pools or non-dismissed cabs
@@ -365,9 +387,21 @@ function poolPlan_(p) {
     var st = String(lead['Status'] || '').toLowerCase();
     if (st === 'waitlist') {
       skippedByStatus.waitlist++;
+      skipped.push({ ref: ref, status: st, reason: 'waitlisted' });
       return;
     }
-    if (st !== 'filling') {
+    /* Every lead the planner declines to consider is recorded. This used to be a
+       bare return: three riders could leave the planner with nothing in excluded
+       and nothing in skippedByStatus, so the panel showed a pool that had simply
+       ignored them and no way to find out why. */
+    if (!isPoolableStatus_(st)) {
+      skippedByStatus[st] = (skippedByStatus[st] || 0) + 1;
+      skipped.push({
+        ref: ref,
+        status: st,
+        reason: 'status_not_poolable',
+        poolableWhen: POOLABLE_STATUSES_.join(' or ')
+      });
       return;
     }
     if (allocated[ref]) {
@@ -655,6 +689,9 @@ function poolPlan_(p) {
     groups: groups,
     excluded: excluded,
     skippedByStatus: skippedByStatus,
+    /* Leads the planner never looked at, each with its status and the reason. The
+       panel shows these, so an absent registration is always explained. */
+    skipped: skipped,
     limits: {
       enforced: [
         { limit: 'Pickup zone corridor boundary', description: 'Riders must originate within approved pickup zones (origin distance <= 5 km from start pin when provided; marginal detour then decides who is seated)' },
@@ -756,9 +793,12 @@ function createPool_(p) {
       }
 
       // 4. Validate rider status inside locked operation
+      /* Same rule as the planner. If these two disagree the panel proposes a pool
+         and the commit then refuses it, which is exactly what used to happen to a
+         confirmed rider. */
       var leadSt = String(lead['Status'] || '').toLowerCase();
-      if (leadSt !== 'filling') {
-        return { ok: false, error: 'Cannot pool rider ' + ref + ': status is ' + lead['Status'] + ' (must be filling)' };
+      if (!isPoolableStatus_(leadSt)) {
+        return { ok: false, error: 'Cannot pool rider ' + ref + ': status is ' + lead['Status'] + ' (must be ' + POOLABLE_STATUSES_.join(' or ') + ')' };
       }
 
       var rm = checkRouteMatch_(lead, leg, route, zones, lim);

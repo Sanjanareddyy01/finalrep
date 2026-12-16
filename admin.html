@@ -15868,6 +15868,22 @@ function srvPlanCard(){
       var why={}; ex.forEach(function(e){ why[e.reason]=(why[e.reason]||0)+1; });
       h+='<div style="margin-top:7px;font-size:12px;opacity:.8">Left out: '+Object.keys(why).map(function(k){ return esc(k.replace(/_/g,' '))+' ('+why[k]+')'; }).join(', ')+'</div>';
     }
+
+    /* Registrations the planner never considered. Without this the panel showed a
+       pool that had quietly ignored people, and there was no way to find out why
+       — it read as pooling being broken when pooling had never seen them. */
+    var sk=s.plan.skipped||[];
+    if(sk.length){
+      var byStatus={};
+      sk.forEach(function(x){ (byStatus[x.status||x.reason]=byStatus[x.status||x.reason]||[]).push(x.ref); });
+      h+='<div style="margin-top:8px;padding:8px;border:1px solid #e0b860;background:#fff8e8;border-radius:7px;font-size:12px">'+
+         '<b>'+sk.length+' registration'+(sk.length===1?'':'s')+' not considered for pooling</b>'+
+         Object.keys(byStatus).map(function(st){
+           return '<div style="margin-top:3px">status <b>'+esc(st)+'</b>: '+esc(byStatus[st].join(', '))+'</div>';
+         }).join('')+
+         '<div style="margin-top:4px;opacity:.8">Only '+esc((sk[0]&&sk[0].poolableWhen)||'filling or confirmed')+' registrations are pooled. These are not a pooling failure — the planner never saw them.</div>'+
+         '</div>';
+    }
   } else h+='<span>Asks the backend which waiting riders can share a cab on an approved route.</span>';
   return h+'</div><button class="bt sm" data-srvplan="1">'+(s.plan?'Refresh':'Check now')+'</button></div>';
 }
