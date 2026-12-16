@@ -7351,7 +7351,11 @@ var _show=show;
 /* Screens on which the backend is polled. Polling must stay alive from "Filling up"
    right through to verification, otherwise the rider is never told that the office has
    put them in a cab or approved their payment. */
-var POLL_TABS=['6 Filling up','6b One leg stuck','7 Pool full','8 Confirmed','9 Pick a seat','Pay UTR','10 Checking'];
+/* Every screen where the office, not the rider, is what moves things on. A screen
+   missing from this list does not poll, so the rider sits on it until they reload.
+   '6c Pool forming' is the screen most riders wait on while their cab fills, and it
+   was absent: they would never have seen their own pool fill or be approved. */
+var POLL_TABS=['6 Filling up','6b One leg stuck','6c Pool forming','7 Pool full','8 Confirmed','9 Pick a seat','Pay UTR','10 Checking'];
 function pollsOnTab(t){ return POLL_TABS.indexOf(t)>=0; }
 window.POLL_TABS=POLL_TABS;
 window.pollsOnTab=pollsOnTab;
