@@ -1092,14 +1092,19 @@ function createPool_(p) {
     var stops = route._stops || routeStopsOf_(routeId);
 
     // 2. Validate existing allocations inside the locked operation
+    /* Keyed by ref AND leg. Keyed by ref alone, a rider seated in the morning pool
+       could never be given an evening one: poolPlan_ would correctly propose the
+       evening cab and createPool_ would refuse it with "already in an open pool",
+       so the evening side of the business could be planned but never created. */
     var inPools = {};
     rows_('Pools').forEach(function (pl) {
       var pSt = String(pl['Status']).toLowerCase();
       if (pSt === 'closed' || pSt === 'dismissed' || pSt === 'inactive') return;
+      var pLeg = String(pl['Leg'] || 'login').toLowerCase();
       try {
         var j = JSON.parse(String(pl['Riders'] || '{}'));
         (j.members || []).forEach(function (m) {
-          if (m && m.ref) inPools[m.ref] = true;
+          if (m && m.ref) inPools[m.ref + '|' + pLeg] = true;
         });
       } catch (e) {}
     });
@@ -1107,10 +1112,11 @@ function createPool_(p) {
     var inCabs = {};
     rows_('Cabs').forEach(function (cab) {
       if (String(cab['Status']).toLowerCase() === 'dismissed') return;
+      var cLeg = String(cab['Leg'] || 'login').toLowerCase();
       try {
         var rList = JSON.parse(String(cab['RidersJSON'] || '[]'));
         rList.forEach(function (r) {
-          if (r && r.cus) inCabs[r.cus] = true;
+          if (r && r.cus) inCabs[r.cus + '|' + cLeg] = true;
         });
       } catch (e) {}
     });
@@ -1129,10 +1135,10 @@ function createPool_(p) {
       }
       processedInBatch[ref] = true;
 
-      if (inPools[ref]) {
-        return { ok: false, error: 'Rider ' + ref + ' already in an open pool' };
+      if (inPools[ref + '|' + leg]) {
+        return { ok: false, error: 'Rider ' + ref + ' already in an open ' + leg + ' pool' };
       }
-      if (inCabs[ref]) {
+      if (inCabs[ref + '|' + leg]) {
         return { ok: false, error: 'Rider ' + ref + ' already allocated in an active cab' };
       }
 

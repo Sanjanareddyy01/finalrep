@@ -766,19 +766,25 @@ ok('and the reason given is allocation, not status',
   /* A pool proposed on the derived route must actually be creatable. */
   const g0 = evening[0];
   const made = R.get('createPool', { routeId: String(g0.routeId || g0.route), leg:'logout',
-    time:'6:30 PM', seater:3, refs:(g0.members||[]).map(m=>m.ref).join(','), key:'test-key' });
+    time:'6:30 PM', seater:3, refs:(g0.members||[]).map(m=>m.ref).join(',') });
   ok('derived route: createPool_ accepts a pool on the derived return route',
     !made || made.ok !== false || !/no longer approved/.test(String(made.error||'')));
 
-  /* And a real logout route the admin makes later must win over the derived one. */
-  R.seed('Routes',[{RouteID:'RT-ONE',Direction:'login',Status:'approved',PickupZones:'Uppal',
+  /* And a real logout route the admin makes later must win over the derived one.
+     A fresh environment: seed() only appends, so the pool created just above would
+     otherwise leave these riders allocated and no evening group would form. */
+  const R2 = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(R2.ensure);
+  R2.seed('Zones', R.rows('Zones'));
+  R2.seed('Pricing', R.rows('Pricing'));
+  R2.seed('Leads', R.rows('Leads'));
+  R2.seed('Routes',[{RouteID:'RT-ONE',Direction:'login',Status:'approved',PickupZones:'Uppal',
       StartLat:U[0],StartLng:U[1],DistanceKm:29,DurationMin:70,ApprovedBy:'Owner'},
     {RouteID:'RT-EVE',Direction:'logout',Status:'approved',PickupZones:'Hitech City',
       StartLat:H[0],StartLng:H[1],DistanceKm:29,DurationMin:70,ApprovedBy:'Owner'}]);
-  R.seed('RouteStops',[{RouteID:'RT-ONE',StopOrder:1,Zone:'Hitech City',Lat:H[0],Lng:H[1]},
-                       {RouteID:'RT-EVE',StopOrder:1,Zone:'Uppal',Lat:U[0],Lng:U[1]}]);
-  R.seed('Pools',[]);
-  const plan2 = R.get('poolPlan', {}) || {};
+  R2.seed('RouteStops',[{RouteID:'RT-ONE',StopOrder:1,Zone:'Hitech City',Lat:H[0],Lng:H[1]},
+                        {RouteID:'RT-EVE',StopOrder:1,Zone:'Uppal',Lat:U[0],Lng:U[1]}]);
+  const plan2 = R2.get('poolPlan', {}) || {};
   const ev2 = (plan2.groups||[]).filter(g => g.leg === 'logout');
   ok('derived route: a real logout route takes precedence over the derived one',
     ev2.length > 0 && ev2.every(g => !/-REV$/.test(String(g.routeId || g.route || ''))));
@@ -987,6 +993,62 @@ ok('and the reason given is allocation, not status',
      String(row('KEEP2')['Logout time']||'') === '6:30 PM');
   ok('repair: it reports exactly the rows it changed',
      res && res.ok === true && res.changed === 2, { reported: res && res.changed });
+})();
+
+/* ---------------------------------------------------------------
+   A MORNING POOL MUST NOT BLOCK THE EVENING POOL
+   Regression, seen live: poolPlan_ correctly proposed the evening cab, and
+   createPool_ refused it with "Rider X already in an open pool" because its
+   duplicate check was keyed by ref alone. The evening side could be planned and
+   never created.
+--------------------------------------------------------------- */
+(function morningMustNotBlockEvening() {
+  const M = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  const U = [17.402509, 78.561256], HC = [17.450484, 78.379757];
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(M.ensure);
+  M.seed('Zones',[{Zone:'Uppal',Type:'Pickup',Active:'Yes',Lat:U[0],Lng:U[1],RadiusKm:5},
+                  {Zone:'Hitech City',Type:'Drop',Active:'Yes',Lat:HC[0],Lng:HC[1],RadiusKm:5}]);
+  M.seed('Pricing',[{'Home zone':'Uppal','Office zone':'Hitech City','3 seater':290,'4 seater':240}]);
+  M.seed('Routes',[{RouteID:'RT-MB',Direction:'login',Status:'approved',PickupZones:'Uppal',
+    StartLat:U[0],StartLng:U[1],DistanceKm:29,DurationMin:70,ApprovedBy:'Owner'}]);
+  M.seed('RouteStops',[{RouteID:'RT-MB',StopOrder:1,Zone:'Hitech City',Lat:HC[0],Lng:HC[1]}]);
+
+  const L = ref => ({Ref:ref,Name:ref,Status:'verified',Seater:3,WhatsApp:'9876500000',
+    Home:'Uppal \u00b7 Uppal', Office:'Acme \u00b7 Hitech City',
+    'Home pin':'17.42000, 78.55000','Office pin':'17.44830, 78.39150',
+    'Login time':'9:00 AM','Logout time':'6:00 PM', Ride:'two',
+    'Other timings':'Reach office 9:00 AM on Mon to Fri', Created:'2026-12-10T04:00:00Z'});
+  M.seed('Leads',[L('MB1'), L('MB2'), L('MB3')]);
+
+  const plan1 = M.get('poolPlan', {}) || {};
+  const morning = (plan1.groups||[]).find(g => g.leg === 'login');
+  ok('block: the morning cab is proposed', !!morning);
+
+  const made1 = M.get('createPool', { routeId:String(morning.routeId||morning.route), leg:'login',
+    time:morning.time, seater:morning.seater,
+    refs:(morning.members||[]).map(m=>m.ref).join(',') });
+  ok('block: the morning pool is created', !!(made1 && made1.ok !== false),
+     { error: made1 && made1.error });
+
+  /* With the morning pool on the sheet, the evening cab must still be creatable. */
+  const plan2 = M.get('poolPlan', {}) || {};
+  const evening = (plan2.groups||[]).find(g => g.leg === 'logout');
+  ok('block: the evening cab is still proposed after the morning pool exists', !!evening);
+
+  const made2 = evening ? M.get('createPool', { routeId:String(evening.routeId||evening.route),
+    leg:'logout', time:evening.time, seater:evening.seater,
+    refs:(evening.members||[]).map(m=>m.ref).join(',') }) : null;
+  ok('block: the evening pool is created rather than refused as a duplicate',
+     !!(made2 && made2.ok !== false), { error: made2 && made2.error });
+  ok('block: and the refusal is not the ref-only "already in an open pool"',
+     !(made2 && /already in an open pool/.test(String(made2.error||''))),
+     { error: made2 && made2.error });
+
+  /* The same rider twice on the SAME leg must still be refused. */
+  const dup = M.get('createPool', { routeId:String(morning.routeId||morning.route), leg:'login',
+    time:morning.time, seater:morning.seater, refs:'MB1,MB2,MB3' });
+  ok('block: a second morning pool for the same riders is still refused',
+     !!(dup && dup.ok === false), { answer: dup });
 })();
 
 console.log('\n=============================================');
