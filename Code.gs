@@ -77,6 +77,56 @@ var STEP = {
    maps any spelling to the code; rideLabel_ gives the words written to the sheet so
    the column can be read without a key.
 --------------------------------------------------------------- */
+/* ---------------------------------------------------------------
+   ONE-TIME REPAIR FOR ROWS ALREADY CARRYING A STALE TIME
+
+   saveLead_ now clears the leg a one-way rider is not travelling, but it only runs
+   when that rider's row is next written. Rows already in the sheet keep their stale
+   time until then, which is why a DROP ONLY row can still show an evening time.
+
+   Run this once from the Apps Script editor (Run > repairOneWayTimes). It reads the
+   Ride column, clears the leg that contradicts it, and returns what it changed. It
+   touches nothing whose Ride is blank or "Both ways", so it cannot remove a time a
+   rider genuinely booked.
+--------------------------------------------------------------- */
+function repairOneWayTimes() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Leads');
+  if (!sh) return { ok: false, error: 'No Leads sheet' };
+
+  var lastRow = sh.getLastRow();
+  if (lastRow < 2) return { ok: true, changed: 0, rows: [] };
+  var values = sh.getRange(1, 1, lastRow, sh.getLastColumn()).getValues();
+
+  var head = values[0].map(function (h) { return String(h).trim(); });
+  var iRide = findColIdx_(head, 'Ride');
+  var iIn = findColIdx_(head, 'Login time');
+  var iOut = findColIdx_(head, 'Logout time');
+  var iRef = findColIdx_(head, 'Ref');
+  if (iRide < 0 || iIn < 0 || iOut < 0) {
+    return { ok: false, error: 'Leads is missing Ride, Login time or Logout time' };
+  }
+
+  var changed = [];
+  for (var r = 1; r < values.length; r++) {
+    var way = normRide_(values[r][iRide]);
+    if (way !== 'in' && way !== 'out') continue;   /* blank or both ways: leave alone */
+
+    var cleared = null;
+    if (way === 'in' && String(values[r][iOut] || '').trim()) {
+      sh.getRange(r + 1, iOut + 1).setValue('');
+      cleared = 'Logout time';
+    } else if (way === 'out' && String(values[r][iIn] || '').trim()) {
+      sh.getRange(r + 1, iIn + 1).setValue('');
+      cleared = 'Login time';
+    }
+    if (cleared) {
+      changed.push({ row: r + 1, ref: iRef >= 0 ? String(values[r][iRef]) : '',
+                     ride: rideLabel_(way), cleared: cleared });
+    }
+  }
+  return { ok: true, changed: changed.length, rows: changed };
+}
+
 function normRide_(v) {
   var t = String(v == null ? '' : v).trim().toLowerCase();
   if (!t) return '';

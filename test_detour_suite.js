@@ -952,6 +952,43 @@ ok('and the reason given is allocation, not status',
      { cabs: morning.length, sizes: morning.map(g => (g.members||[]).length) });
 })();
 
+/* ---------------------------------------------------------------
+   THE ONE-TIME REPAIR
+   saveLead_ only clears the unused leg when a row is next written, so rows already
+   in the sheet keep their stale time. repairOneWayTimes fixes them in place, and
+   must not touch a time a rider genuinely booked.
+--------------------------------------------------------------- */
+(function repairPass() {
+  const R = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(R.ensure);
+  R.seed('Leads',[
+    { Ref:'FIX1', Name:'Morning only', Ride:'in',  'Login time':'9:00 AM', 'Logout time':'6:30 PM' },
+    { Ref:'FIX2', Name:'Evening only', Ride:'out', 'Login time':'9:00 AM', 'Logout time':'6:00 PM' },
+    { Ref:'KEEP1', Name:'Both ways',   Ride:'two', 'Login time':'9:00 AM', 'Logout time':'6:30 PM' },
+    { Ref:'KEEP2', Name:'No ride set', Ride:'',    'Login time':'9:00 AM', 'Logout time':'6:30 PM' },
+    { Ref:'KEEP3', Name:'Already clean', Ride:'in', 'Login time':'9:00 AM', 'Logout time':'' }]);
+
+  const res = R.sb.repairOneWayTimes();
+  const row = ref => (R.rows('Leads')||[]).filter(x => String(x['Ref']) === ref)[0] || {};
+
+  ok('repair: a morning-only row loses its stale evening time',
+     String(row('FIX1')['Logout time']||'').trim() === '', { left: row('FIX1')['Logout time'] });
+  ok('repair: the morning-only row keeps its morning time',
+     String(row('FIX1')['Login time']||'').trim() === '9:00 AM');
+  ok('repair: an evening-only row loses its stale morning time',
+     String(row('FIX2')['Login time']||'').trim() === '', { left: row('FIX2')['Login time'] });
+  ok('repair: the evening-only row keeps its evening time',
+     String(row('FIX2')['Logout time']||'').trim() === '6:00 PM');
+  ok('repair: a both-ways row is left completely alone',
+     String(row('KEEP1')['Login time']||'') === '9:00 AM' &&
+     String(row('KEEP1')['Logout time']||'') === '6:30 PM');
+  ok('repair: a row with no Ride recorded is left completely alone',
+     String(row('KEEP2')['Login time']||'') === '9:00 AM' &&
+     String(row('KEEP2')['Logout time']||'') === '6:30 PM');
+  ok('repair: it reports exactly the rows it changed',
+     res && res.ok === true && res.changed === 2, { reported: res && res.changed });
+})();
+
 console.log('\n=============================================');
 console.log('DETOUR SUITE: ' + pass + ' / ' + (pass + fail) + ' PASSED');
 console.log('=============================================');
