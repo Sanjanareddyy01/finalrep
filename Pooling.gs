@@ -139,7 +139,26 @@ function haversineDistKm_(lat1, lon1, lat2, lon2) {
    'confirmed' belongs here: the rider has committed and is waiting for a cab.
    'timings' does not: that registration is still being filled in.
    -------------------------------------------------------------------------- */
-var POOLABLE_STATUSES_ = ['filling', 'confirmed'];
+/* A rider belongs in a cab from the moment they commit to one, and stays eligible
+   until they are actually in one.
+
+     filling    still choosing, but has a route and times
+     confirmed  committed to the booking
+     checking   payment reference submitted, waiting on verification
+     verified   payment confirmed
+
+   checking and verified are here for a blunt reason: riders reach them by picking a
+   seat and paying, and nothing in the flow requires a pool to exist first. Four of
+   them are sitting on this sheet right now, paid, with no pool and no cab between
+   them. Leaving those two out means the people who have already handed over money
+   are the only ones the planner refuses to seat, which is backwards.
+
+   This is safe because allocation, not status, is what keeps a seated rider from
+   being pooled twice: anyone already in a live Pool or Cab is excluded above as
+   already_allocated, whatever their status says.
+
+   timings (registration unfinished), waitlist and declined stay out. */
+var POOLABLE_STATUSES_ = ['filling', 'confirmed', 'checking', 'verified'];
 
 function isPoolableStatus_(st) {
   return POOLABLE_STATUSES_.indexOf(String(st || '').trim().toLowerCase()) >= 0;
