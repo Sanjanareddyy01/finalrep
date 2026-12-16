@@ -501,10 +501,22 @@ function poolPlan_(p) {
         var b = buckets[k];
         var seater = b.seater;
         var time = b.time;
+
+        /* ---- One bucket can need SEVERAL cabs.
+           Seven riders wanting a three-seater at 9:00 AM are three cabs, not one cab
+           and a queue of four. This used to form a single pool per seater-and-time
+           bucket and call everyone else the bench, so riders who matched on every
+           criterion still read as unpooled when the only thing missing was a second
+           cab. Now cabs keep forming until nobody left can take a seat. ---- */
+        var waiting = b.list.slice();
+        var cabNo = 0;
+
+        while (waiting.length) {
+        cabNo++;
         var members = [];
         var seated = [];          // [{ref, ll, lead, days, seat, cost}] in boarding order
         var grid = {};            // seat|day -> ref
-        var pool = b.list.slice();
+        var pool = waiting.slice();
 
         /* ---- Stage 3: selection by marginal detour.
            Each round, every rider still waiting is costed against the pool AS IT
@@ -568,11 +580,16 @@ function poolPlan_(p) {
           pool.splice(best, 1);
         }
 
+        /* Nobody left can take a seat in a fresh cab: the bucket is done. Without
+           this the while loop above would spin forever on riders who cannot be
+           seated at all. */
+        if (!seated.length) break;
+
         /* ---- Stage 4: the bench. Riders who qualified for this route and this
            time but did not get a seat, each costed against the finished pool, so
            the admin panel can offer "next best" with a real figure beside it.
            Ordered cheapest first; the panel shows the top 10. ---- */
-        var bench = pool.map(function (c) {
+        var bench = b.list.filter(function (c) { return seated.indexOf(c) < 0; }).map(function (c) {
           var sc = seatCostOf_(startLL, seated, c, endLL);
           return {
             ref: c.ref,
@@ -621,6 +638,9 @@ function poolPlan_(p) {
           leg: leg,
           time: time,
           seater: seater,
+          /* Which cab of this time slot, so the panel can say "cab 2 of 3" rather
+             than showing three pools that look identical. */
+          cabNo: cabNo,
           members: members,
           full: covered === (seater * POOL_DAYS.length),
           /* SEATS, not riders. Day-sharing is the whole point of the packing above:
@@ -670,6 +690,10 @@ function poolPlan_(p) {
             };
           })
         });
+
+        /* Whoever this cab could not seat goes forward to the next one. */
+        waiting = pool;
+        }
       });
     }
   });
