@@ -2209,7 +2209,21 @@ var OFFICE = {
   'Microsoft, Kondapur'    :{area:'Kondapur',      ll:[17.4476,78.3663]},
   'Infosys, Kondapur'      :{area:'Kondapur',      ll:[17.4610,78.3620]}
 };
-function offArea(n){ return (OFFICE[n]||{}).area || n; }
+function offArea(n, pin){
+  /* The building table first, for a clean name like "Hitech City". */
+  var known=(OFFICE[n]||{}).area;
+  if(known) return known;
+  /* Then the rider's pin, resolved against the drop circles. This is the honest
+     answer: where the office actually IS. */
+  var ll=parsePin(pin);
+  if(ll && typeof zoneAt==='function'){ var z=zoneAt(ll,'drop'); if(z && z.zone) return z.zone; }
+  /* Finally the label. An office is written "<company> · <zones>", so the part
+     after the separator is the area; returning the WHOLE label (what this used to
+     do) made every company look like its own part of town. */
+  var str=String(n==null?'':n);
+  var tail=str.indexOf('\u00b7')>=0 ? str.split('\u00b7').pop() : str;
+  return tail.split('/')[0].trim() || str;
+}
 function officesIn(a){ return Object.keys(OFFICE).filter(function(k){ return OFFICE[k].area===a; }); }
 
 /* ---- distance and route ---- */
@@ -2534,10 +2548,17 @@ function endsOf(p){
   var homes={}, offs={};
   p.riders.forEach(function(r){
     var c=cus(r.cus); if(!c) return;
+    /* The rider's own map pin comes first, label lookup only as a fallback.
+       LL() ends in [17.42,78.50], a point in the middle of Hyderabad, so a label
+       it cannot resolve silently scored as if the rider lived there — and for a
+       label like "Google · Hitech City / Madhapur / ..." it never resolves. That
+       put home and office on the SAME default point, making the longest solo trip
+       zero and the distance term zero with it. Pins are captured at registration
+       and the backend already measures from them. */
     if(homes[r.stop]) homes[r.stop].who.push(r.cus);
-    else homes[r.stop]={nm:r.stop,ll:LL(r.stop),t:r.t,who:[r.cus],kind:'home'};
+    else homes[r.stop]={nm:r.stop,ll:placeLL(r.stop,c.homePin),t:r.t,who:[r.cus],kind:'home'};
     if(offs[c.office]) offs[c.office].who.push(r.cus);
-    else offs[c.office]={nm:c.office,ll:LL(c.office),who:[r.cus],kind:'office'};
+    else offs[c.office]={nm:c.office,ll:placeLL(c.office,c.officePin),who:[r.cus],kind:'office'};
   });
   return { homes:Object.keys(homes).map(function(k){return homes[k];}),
            offices:Object.keys(offs).map(function(k){return offs[k];}) };
@@ -2690,7 +2711,11 @@ function evalPool(p){
 
   /* gate 0b: one pool, one part of town at the office end */
   var areas=[];
-  e.offices.forEach(function(o){ var a=offArea(o.nm); if(areas.indexOf(a)<0) areas.push(a); });
+  e.offices.forEach(function(o){
+    var owner=cus((o.who||[])[0]);
+    var a=offArea(o.nm, owner&&owner.officePin);
+    if(areas.indexOf(a)<0) areas.push(a);
+  });
   out.areas=areas;
   if(areas.length>1)
     out.reasons.push('Offices are in '+areas.length+' different areas ('+areas.join(', ')+
@@ -6464,8 +6489,12 @@ function syncLiveLeadsToRegs(){
           nm: obj.nm,
           ph: obj.ph,
           home: obj.home,
+          office: obj.office,
           venue: obj.office,
           seater: obj.seater,
+          /* Same reason as the other build path: scoring measures from these. */
+          homePin: obj.homePin,
+          officePin: obj.officePin,
           legs: {
             login: { at: obj.loginAt, days: obj.loginDays, pool: isPlaced ? (exCus && exCus.legs.login.pool ? exCus.legs.login.pool : '') : '' },
             logout: { at: obj.logoutAt, days: obj.logoutDays, pool: isPlaced ? (exCus && exCus.legs.logout.pool ? exCus.legs.logout.pool : '') : '' }
@@ -14390,6 +14419,11 @@ function syncLiveSheetData(){
           office: obj.office,
           venue: obj.office,
           seater: obj.seater,
+          /* The map pins the rider gave at registration. Scoring reads these: without
+             them endsOf() falls back to label lookup, which ends at a default point in
+             the middle of Hyderabad and makes the distance term meaningless. */
+          homePin: obj.homePin,
+          officePin: obj.officePin,
           ec: { nm: obj.ecName || 'Not given', rel: 'Emergency', ph: obj.ecPhone || '—' },
           /* pool is filled in by reconcileLegPools() once POOLS has been built. The literal
              'CAB' that used to sit here was not a pool id, so pool('CAB') was undefined and
