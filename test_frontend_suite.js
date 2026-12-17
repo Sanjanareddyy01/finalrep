@@ -367,7 +367,12 @@ adminWindow.pullSheet(true).then(() => {
   console.log('[PASS] 3. SCRpool (Pooling) rendered successfully.');
 
   // Server pooling plan (poolPlan / createPool) is wired into the Pooling Centre
-  assert.ok(String(scrPool).includes('Pooling plan') && String(scrPool).includes('data-srvplan'), 'SCRpool must show the pooling plan status card with a Check now button');
+  /* The plan control lives on the filter row now, not on a standing banner: the banner
+     only appears when something needs attention. */
+  assert.ok(String(scrPool).includes('data-srvplan'),
+    'the Pooling tab must always offer a way to run or refresh the pooling plan');
+  assert.ok(!/Not run yet/.test(String(scrPool)),
+    'there must be no standing "not run yet" banner - it appeared on every fresh load');
   adminWindow.S.srv = { plan: { groups: [{ routeId: 'RT1', leg: 'login', time: '9:00 AM', seater: 4, members: [{ ref: 'A1' }, { ref: 'B2' }], full: false }], excluded: [{ ref: 'C3', reason: 'missing_gps_pin' }] } };
   /* The proposed cabs are cards in the tab now, not rows inside the info box, so the
      create button and the rider list live in srvProposedCards. The status card is
@@ -402,8 +407,8 @@ adminWindow.pullSheet(true).then(() => {
     'a failed plan must say so rather than going quiet');
 
   adminWindow.S.srv = {};
-  assert.ok(/Not run yet/.test(adminWindow.srvPlanCard()),
-    'a plan that has never run must offer to run');
+  assert.strictEqual(adminWindow.srvPlanCard(), '',
+    'a plan that has never run produces no banner - the control is on the filter row');
 
   adminWindow.S.srv = savedSrv;
   assert.ok(!adminWindow.srvPlanCard().includes('data-srvcreate'),

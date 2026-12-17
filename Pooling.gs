@@ -172,7 +172,19 @@ function haversineDistKm_(lat1, lon1, lat2, lon2) {
    starts the payment flow for someone who has not seen the price. So handover keeps
    the stricter list. */
 var POOLABLE_STATUSES_  = ['timings', 'filling', 'confirmed', 'checking', 'verified'];
-var HANDOVER_STATUSES_  = ['filling', 'confirmed', 'checking', 'verified'];
+
+/* Handover is where riders are asked for money, so it used to exclude 'timings' -
+   someone who has picked their times and days but not yet passed the price screen.
+   In practice that stopped a full, matched cab from ever being sent, because one
+   rider sitting on the price screen held up everyone else in the pool. The owner's
+   call is that a pooled cab must be sendable; handoverPool_ now names those riders
+   in its answer instead, so the admin sends it knowing who has not seen the price. */
+var HANDOVER_STATUSES_  = ['timings', 'filling', 'confirmed', 'checking', 'verified'];
+var UNPRICED_STATUSES_  = ['timings'];
+
+function isUnpricedStatus_(st) {
+  return UNPRICED_STATUSES_.indexOf(String(st || '').trim().toLowerCase()) >= 0;
+}
 
 function isPoolableStatus_(st) {
   return POOLABLE_STATUSES_.indexOf(String(st || '').trim().toLowerCase()) >= 0;

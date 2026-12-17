@@ -9061,6 +9061,10 @@ SCRpool = function(){
       seg('all','All ('+all.length+')')+seg('full','Full ('+nFull+')')+
       seg('part','Partial ('+nPart+')')+seg('repool','Re-pool ('+nRe+')')+
       seg('broken','Blocked ('+nBad+')')+'</div>'+
+    /* The plan control used to live on a standing banner. The banner now only appears
+       when it has something to report, so the control lives here, always reachable. */
+    '<button class="bt sm" data-srvplan="1">'+
+      ((S.srv&&S.srv.plan)?'Refresh the pooling plan':'Work out the pooling plan')+'</button>'+
     '<select class="fsel" id="psort">'+
       '<option value="login"'+(S.poolSort==='login'?' selected':'')+'>Login first, then score</option>'+
       '<option value="score"'+(S.poolSort==='score'?' selected':'')+'>Sort by score</option>'+
@@ -10007,6 +10011,13 @@ function handFlow(f,p){
     h+='</div><div class="ffoot"><span class="sp"></span>'+
       '<button class="bt" data-close="1">Close</button></div>';
     return h;
+  }
+  /* Things the handover allowed but the admin should see. */
+  if(f.step!=='error' && f.res && (f.res.notices||[]).length){
+    h+='<div class="why warn" style="margin-top:0">'+ic('warn')+'<div><b>Sent, with one thing to note.</b>'+
+      '<p style="margin:6px 0">'+(f.res.notices||[]).map(function(n){ return esc(n); }).join('<br>')+'</p>'+
+      'They are being asked for money now. If that is too early for them, take them out of the cab '+
+      'and send it again once they have been through their link.</div></div>';
   }
   /* The sheet said no. Say why, in its own words, and leave the pool open. */
   if(f.step==='error'){
@@ -16285,11 +16296,9 @@ function srvPlanCard(){
       '<b>The pooling plan could not be worked out.</b> <span>'+esc(s.err)+'</span></div>'+
       '<button class="bt sm" data-srvplan="1">Try again</button></div>';
 
-  if(!s.plan)
-    return '<div class="why info" style="margin:0 0 12px"><div style="flex:1;min-width:0">'+
-      '<b>Pooling plan</b> <span>Not run yet &mdash; this asks the backend which waiting '+
-      'riders can share a cab.</span></div>'+
-      '<button class="bt sm" data-srvplan="1">Check now</button></div>';
+  /* No banner for "not run yet": that was true on every fresh load, so it was a
+     standing yellow box again. The control to run it sits on the filter row. */
+  if(!s.plan) return '';
 
   /* A plan that seats everyone it could needs no banner at all. */
   var left=((s.plan.skipped||[]).length)+

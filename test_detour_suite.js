@@ -444,11 +444,22 @@ ok('a confirmed rider is pooled alongside a filling one',
 ok('a rider on the price screen (timings) IS pooled, not left invisible',
    seatedRefs.indexOf('ST3') >= 0, seatedRefs);
 
-ok('but handover still refuses them, because they have not seen the price',
-   typeof E.sb.isHandoverStatus_ === 'function' && !E.sb.isHandoverStatus_('timings'));
+/* A pooled cab must be sendable: one rider sitting on the price screen used to hold
+   up everyone else in a full, matched pool. Handover takes them, and names them. */
+ok('handover accepts a rider on the price screen rather than holding up the cab',
+   typeof E.sb.isHandoverStatus_ === 'function' && E.sb.isHandoverStatus_('timings'));
+
+ok('and marks them as not having seen the price, so the admin sends it knowingly',
+   typeof E.sb.isUnpricedStatus_ === 'function' && E.sb.isUnpricedStatus_('timings'));
+
+ok('a settled rider is not flagged as unpriced',
+   ['filling','confirmed','checking','verified'].every(st => !E.sb.isUnpricedStatus_(st)));
 
 ok('while the settled statuses stay handover-ready',
    ['filling','confirmed','checking','verified'].every(st => E.sb.isHandoverStatus_(st)));
+
+ok('a status that is genuinely not ready is still refused at handover',
+   !E.sb.isHandoverStatus_('waitlist') && !E.sb.isHandoverStatus_('declined'));
 
 /* A status that is genuinely not ready must still be kept out and reported. */
 const skipped = pl.skipped || [];

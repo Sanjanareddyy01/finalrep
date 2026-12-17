@@ -93,6 +93,7 @@ function handoverPool_(p) {
       try { JSON.parse(String(c['RidersJSON'] || '[]')).forEach(function (x) { if (x && x.cus) inCabs[x.cus + '|' + c['Leg'] + '|' + normTimeStr_(String(c['Time']))] = true; }); } catch (e) {}
     });
     var total = 0, riders = [], problems = [];
+    var notices = [];   /* worth saying, but not a reason to stop */
     members.forEach(function (m) {
       var lead = rows_('Leads').filter(function (l) { return String(l['Ref']) === m.ref; })[0];
       if (!lead) { problems.push(m.ref + ': rider not found'); return; }
@@ -102,6 +103,12 @@ function handoverPool_(p) {
          stricter list: a rider still on the price screen can sit in a pool but must
          not be put in a cab. */
       if (!isHandoverStatus_(lead['Status'])) { problems.push(m.ref + ': status is ' + lead['Status'] + ', must be ' + HANDOVER_STATUSES_.join(' or ')); return; }
+      /* Allowed through, but the admin should know: this rider is about to be asked
+         for money without having reached the price screen in their own link. */
+      if (typeof isUnpricedStatus_ === 'function' && isUnpricedStatus_(lead['Status'])) {
+        notices.push(m.ref + (lead['Name'] ? ' (' + String(lead['Name']) + ')' : '') +
+                     ' has not reached the price screen yet');
+      }
       if (inCabs[m.ref + '|' + leg + '|' + j.time]) { problems.push(m.ref + ': already in a cab'); return; }
       var rm = checkRouteMatch_(lead, leg, route, zones, lim);
       if (!rm.ok) { problems.push(m.ref + ': ' + rm.reason); return; }
@@ -130,7 +137,7 @@ function handoverPool_(p) {
       'Approved by': String(pool['Approved by'] || 'handover'),
       'Approved at': String(pool['Approved at'] || handedAt)
     });
-    return { ok: true, cabId: cabId, poolId: poolId, price: total, riders: riders.length,
+    return { ok: true, notices: notices, cabId: cabId, poolId: poolId, price: total, riders: riders.length,
              handedAt: handedAt, seats: seater, seatDays: covered, seatDaysMax: seater * POOL_DAYS.length };
   } finally { lock.releaseLock(); }
 }
