@@ -523,6 +523,58 @@ adminWindow.pullSheet(true).then(() => {
   assert.ok(Array.isArray(evalOut.warnings), 'evalPool must carry a warnings array');
   adminWindow.PRICE = savedPRICE; adminWindow.CUS = savedCUS3;
 
+
+  /* ---------------------------------------------------------------
+     "CHECK IT" MUST WORK WITH A BLANK CAB ID
+     Every cab row on the live sheet was written with a blank Cab ID, so the payment
+     controls were keyed "|SURE2147" and cab('') returned whichever cab came first:
+     the drawer opened the wrong rider, and accept/reject would have written the
+     decision to the wrong cab.
+  --------------------------------------------------------------- */
+  const savedCABS1 = adminWindow.CABS;
+  adminWindow.CABS = [
+    { id:'', pool:'', leg:'login',  seater:3, status:'handed',
+      pay:[{cus:'AAA111', seat:'Seat 1', st:'pending', utr:'111111'}] },
+    { id:'', pool:'', leg:'logout', seater:3, status:'handed',
+      pay:[{cus:'SURE2147', seat:'Seat 1', st:'pending', utr:'461616'}] }
+  ];
+  assert.ok(typeof adminWindow.cabHolding === 'function', 'cabHolding must exist');
+
+  const evening = adminWindow.cabHolding('SURE2147', 'logout');
+  assert.ok(evening && evening.leg === 'logout',
+    'a rider must be found in their own cab even when every Cab ID is blank');
+  const morning = adminWindow.cabHolding('AAA111', 'login');
+  assert.ok(morning && morning.leg === 'login', 'and on the other leg too');
+  assert.strictEqual(adminWindow.cabHolding('SURE2147', 'login'), null,
+    'a rider must not be found on a leg they are not in');
+  assert.strictEqual(adminWindow.cabHolding('NOBODY', 'login'), null,
+    'an unknown rider resolves to nothing rather than the first cab');
+
+  /* payCabOf must prefer the rider over a blank or wrong id */
+  const byRider = adminWindow.payCabOf('', 'SURE2147', 'logout');
+  assert.ok(byRider && byRider.leg === 'logout',
+    'a blank cab id must fall back to the rider, not to whichever cab is first');
+  const wrongId = adminWindow.payCabOf('CAB-DOES-NOT-EXIST', 'SURE2147', 'logout');
+  assert.ok(wrongId && wrongId.leg === 'logout',
+    'an id that matches no cab must also fall back to the rider');
+
+  /* and the drawer renders the rider's own UTR with both decisions offered */
+  adminWindow.S.drawer = { k:'verify', cab:'', cus:'SURE2147', leg:'logout' };
+  const drawer = adminWindow.verifyDrawer();
+  assert.ok(/461616/.test(drawer), 'the drawer must show the UTR the rider actually submitted');
+  assert.ok(!/111111/.test(drawer), 'and must not show another rider\'s UTR');
+  assert.ok(/verified/.test(drawer) && /nomatch/.test(drawer),
+    'the drawer must offer both "the amount arrived" and "it did not"');
+
+  /* a rider in no cab gets an explanation, not a dead button */
+  adminWindow.S.drawer = { k:'verify', cab:'', cus:'GHOST1', leg:'login' };
+  const missing = adminWindow.verifyDrawer();
+  assert.ok(/could not be matched to a cab/.test(missing),
+    'an unmatchable rider must be told why, not met with a drawer that never opens');
+  adminWindow.S.drawer = null;
+  adminWindow.CABS = savedCABS1;
+  console.log('[PASS] 3e. Check it resolves by rider, shows the right UTR, offers both decisions.');
+
   adminWindow.POOLS = savedPOOLS0; adminWindow.CABS = savedCABS0;
 
   /* ---------------------------------------------------------------

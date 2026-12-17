@@ -4888,7 +4888,7 @@ function cabCard(c){
            : x.st==='nomatch' ?'<span class="tag red dot">Did not match</span>'
            : (tInfo && tInfo.isUrgent) ? '<span class="tag warn dot">Not paid yet · In timer ('+tInfo.hoursLeft+'h left)</span>'
            : '<span class="tag">Not paid yet · In timer</span>';
-    var act = x.st==='pending' ? '<button class="bt sm pri" data-verify="'+c.id+'|'+x.cus+'">Check it</button>'
+    var act = x.st==='pending' ? '<button class="bt sm pri" data-verify="'+c.id+'|'+x.cus+'|'+(c.leg||'')+'">Check it</button>'
             : x.st==='nomatch' ? '<button class="bt sm gh" data-wa="'+c.id+'|'+x.cus+'">'+ic('wa')+'Chase the UTR</button>'
             : x.st==='none'    ? ''
             : '<button class="bt sm" data-verify="'+c.id+'|'+x.cus+'">View</button>';
@@ -5028,7 +5028,7 @@ function paymentsTab(){
         ? (x.st==='pending'
             ? '<button class="bt sm pri" data-payok="'+pKey+'">Approve</button> <button class="bt sm gh" data-payno="'+pKey+'">Can’t match</button>'
             : '<span class="id">'+esc(x.st)+'</span>')
-        : (x.st==='pending'?'<button class="bt sm pri" data-verify="'+r.c.id+'|'+x.cus+'">Check it</button>'
+        : (x.st==='pending'?'<button class="bt sm pri" data-verify="'+r.c.id+'|'+x.cus+'|'+(r.c.leg||'')+'">Check it</button>'
            :x.st==='nomatch'?'<button class="bt sm gh" data-wa="'+r.c.id+'|'+x.cus+'">'+ic('wa')+'WhatsApp</button>'
            :'<button class="bt sm" data-verify="'+r.c.id+'|'+x.cus+'">View</button>'))+'</td></tr>';
   });
@@ -7376,9 +7376,60 @@ function SCRmsgs2(){
 /* ===================== overlays, maps, router, events ===================== */
 
 /* ---------- payment verification drawer ---------- */
+/* ---------------------------------------------------------------
+   FINDING THE CAB A RIDER IS IN
+
+   Every payment control was keyed by cab id. When the Cabs sheet was written with
+   blank Cab IDs - which it was, for every row - those keys became "|SURE2147", and
+   cab('') returned whichever cab happened to be first. So "Check it" opened the
+   wrong rider, and the accept and reject buttons would have written the decision to
+   the wrong cab.
+
+   A rider sits in at most one cab per leg, so rider + leg identifies the cab without
+   needing an id at all. This is the fallback whenever the id is blank or unknown,
+   which also means the buttons keep working on sheets that were never repaired.
+--------------------------------------------------------------- */
+function cabHolding(cusId, leg){
+  if(!cusId || typeof CABS==='undefined') return null;
+  var want=String(cusId), wl=String(leg||'').toLowerCase();
+  for(var i=0;i<CABS.length;i++){
+    var c=CABS[i];
+    if(String(c.status||'').toLowerCase()==='dismissed') continue;
+    if(wl && String(c.leg||'').toLowerCase()!==wl) continue;
+    for(var j=0;j<(c.pay||[]).length;j++){
+      if(String(c.pay[j].cus)===want) return c;
+    }
+  }
+  return null;
+}
+
+/* The cab a payment control is talking about: by id when there is one, by the rider
+   it names when there is not. */
+function payCabOf(cabId, cusId, leg){
+  var c = cabId ? cab(cabId) : null;
+  if(c && String(c.id||'') === String(cabId)) return c;
+  return cabHolding(cusId, leg) || c || null;
+}
+
 function verifyDrawer(){
   var d=S.drawer; if(!d||d.k!=='verify') return '';
-  var c=cab(d.cab), x=c.pay.filter(function(y){return y.cus===d.cus;})[0], cu=cus(d.cus);
+  var c=payCabOf(d.cab, d.cus, d.leg);
+  var cu=cus(d.cus);
+  var x=c ? (c.pay||[]).filter(function(y){return y.cus===d.cus;})[0] : null;
+  /* Rendering threw on a missing cab or a missing payment row, and paint() swallowed
+     it - which is what made the button look dead. Say what is wrong instead. */
+  if(!c || !x){
+    return '<div class="scrim" data-close="1"><div class="drawer" data-stop="1">'+
+      '<div class="drhead"><div style="min-width:0"><h3>'+esc(cu?cu.nm:d.cus)+'</h3>'+
+      '<span class="id">'+esc(d.cus)+'</span></div>'+
+      '<button class="x" data-close="1">×</button></div><div class="drbody">'+
+      '<div class="why bad">'+ic('warn')+'<div><b>This rider could not be matched to a cab.</b>'+
+      '<p style="margin:6px 0">'+(c?'The cab was found but holds no payment row for them.'
+        :'No cab on this device holds them'+(d.leg?' on the '+esc(d.leg)+' leg':'')+'.')+'</p>'+
+      'Pull the sheet again. If it persists, the cab row is missing its Cab ID - run '+
+      '<span class="mono">repairBlankCabIds()</span> once in Apps Script.</div></div>'+
+      '</div><div class="drfoot"><button class="bt" data-close="1">Close</button></div></div></div>';
+  }
   var h='<div class="scrim" data-close="1"><div class="drawer" data-stop="1">'+
     '<div class="drhead"><div class="ico" style="width:36px;height:36px;border-radius:9px;background:var(--red-wash);display:grid;place-items:center">'+
       ic('usr').replace('<svg','<svg style="width:19px;height:19px;fill:var(--red)"')+'</div>'+
@@ -8194,8 +8245,8 @@ document.addEventListener('click',function(ev){
   if(d.csub){ S.cabSub=d.csub; paint(); return; }
   if(d.csub2){ S.cabSub=d.csub2; paint(); return; }
   if(d.payf){ S.payFilter=d.payf; paint(); return; }
-  if(d.verify){ var v=d.verify.split('|'); S.drawer={k:'verify',cab:v[0],cus:v[1]}; paint(); return; }
-  if(d.wa){ var w=d.wa.split('|'); S.drawer={k:'verify',cab:w[0],cus:w[1]}; paint(); return; }
+  if(d.verify){ var v=d.verify.split('|'); S.drawer={k:'verify',cab:v[0],cus:v[1],leg:v[2]||''}; paint(); return; }
+  if(d.wa){ var w=d.wa.split('|'); S.drawer={k:'verify',cab:w[0],cus:w[1],leg:w[2]||''}; paint(); return; }
   /* Payments -> the cab, with the rider highlighted */
   if(d.tocab){ var tc=d.tocab.split('|');
     S.nav='cabs'; S.cabSub='status'; S.cabOpen=tc[0]; S.focusCus=tc[1];
@@ -8423,7 +8474,11 @@ document.addEventListener('click',function(ev){
     paint(); return; }
   if(d.shot){ say('The screenshot opens from Drive. Not wired up in the model.'); paint(); return; }
   if(d.pay){
-    var q=d.pay.split('|'), pc=cab(q[0]);
+    var q=d.pay.split('|');
+    /* Resolve by the rider too: keyed on a blank cab id this used to apply the
+       decision to whichever cab came first. */
+    var pc=payCabOf(q[0], q[1], (S.drawer&&S.drawer.leg)||'');
+    if(!pc){ say('That rider could not be matched to a cab. Pull the sheet and try again.'); paint(); return; }
     var payFn = (q[2] === 'verified') ? 'approvePayment' : (q[2] === 'nomatch') ? 'rejectPayment' : '';
     var okMsg = q[2]==='verified' ? 'Marked as received. The rider’s link now shows the seat as paid.'
               : q[2]==='nomatch'  ? 'Marked as not matched. The rider’s link says so, and a WhatsApp draft is ready.'
