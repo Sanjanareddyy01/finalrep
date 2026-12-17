@@ -575,6 +575,52 @@ adminWindow.pullSheet(true).then(() => {
   adminWindow.CABS = savedCABS1;
   console.log('[PASS] 3e. Check it resolves by rider, shows the right UTR, offers both decisions.');
 
+
+  /* ---------------------------------------------------------------
+     AN ALLOTMENT IN PROGRESS MUST SURVIVE A REFRESH
+     syncLiveSheetData cleared SCHED and rebuilt it from the ScheduledCabs sheet.
+     Nothing is on that sheet until Assign is pressed, so the driver and vehicle
+     picked in step 1, and the codes and dates in step 2, were wiped by the next
+     auto-refresh - roughly every 20 seconds.
+  --------------------------------------------------------------- */
+  const savedSCHED = adminWindow.SCHED, savedLIVE = adminWindow.LIVE;
+
+  /* a draft being filled in, plus one already saved on the sheet */
+  adminWindow.SCHED.length = 0;
+  adminWindow.SCHED.push({ cab:'CAB-DRAFT', drv:'DR_1', drvName:'Ravi', veh:'VEH_1',
+                           plate:'TS23G2341', otpMorning:'', otpEvening:'',
+                           start:'2026-12-22', end:'2027-01-22', otpDone:true, dateOk:true });
+  adminWindow.SCHED.push({ cab:'CAB-EMPTY', drv:'', veh:'', plate:'', start:'', end:'' });
+
+  adminWindow.LIVE = { url:'https://example.test/exec', on:true, data:{ ok:true, scheduledCabs:[
+    { CabID:'CAB-SAVED', DriverName:'Raju', VehiclePlate:'TS09E9999',
+      OTPMorning:'1111', OTPEvening:'2222', StartDate:'2026-12-20', EndDate:'2027-01-20' }
+  ] } };
+  adminWindow.syncLiveSheetData();
+
+  const draft = adminWindow.SCHED.filter(x => x.cab === 'CAB-DRAFT')[0];
+  assert.ok(draft, 'an allotment being filled in must survive a refresh');
+  assert.strictEqual(draft.drvName, 'Ravi', 'the driver chosen in step 1 must survive');
+  assert.strictEqual(draft.plate, 'TS23G2341', 'and the vehicle');
+  assert.strictEqual(draft.start, '2026-12-22', 'and the start date entered in step 2');
+  assert.strictEqual(draft.otpDone, true, 'and the fact that codes were made');
+
+  assert.ok(adminWindow.SCHED.some(x => x.cab === 'CAB-SAVED'),
+    'an allotment saved on the sheet must still load');
+  assert.ok(!adminWindow.SCHED.some(x => x.cab === 'CAB-EMPTY'),
+    'an untouched placeholder must not be kept - only drafts somebody started');
+
+  /* a saved row always wins over a stale draft for the same cab */
+  adminWindow.SCHED.length = 0;
+  adminWindow.SCHED.push({ cab:'CAB-SAVED', drvName:'STALE', plate:'STALE', start:'1999-01-01' });
+  adminWindow.syncLiveSheetData();
+  const saved = adminWindow.SCHED.filter(x => x.cab === 'CAB-SAVED');
+  assert.strictEqual(saved.length, 1, 'the sheet row and a stale draft must not both survive');
+  assert.strictEqual(saved[0].drvName, 'Raju', 'the sheet must win over a stale draft');
+
+  adminWindow.SCHED = savedSCHED; adminWindow.LIVE = savedLIVE;
+  console.log('[PASS] 3f. Allotment in progress survives a refresh; the sheet still wins.');
+
   adminWindow.POOLS = savedPOOLS0; adminWindow.CABS = savedCABS0;
 
   /* ---------------------------------------------------------------

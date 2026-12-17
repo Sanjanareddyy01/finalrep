@@ -5131,7 +5131,20 @@ function allotOtp(ready){
       ct(null,'cal','var(--ok-wash)','var(--ok)',DAYS.length,'weekdays','Mon to Fri')+
       ct(null,'key','var(--warn-wash)','var(--warn)',total,'codes','pickup and drop')+
       '</div>';
-    if(s.otpDone){
+    /* Every code is derived from the cab id, and "regenerate" is keyed by it too. A
+       cab with no id on the sheet therefore shares one code space with every other
+       such cab, and regenerating one would regenerate them all. Say so rather than
+       handing out codes that are not anchored to this cab. */
+    if(s.otpDone && !c.id){
+      h+='<div class="why bad" style="margin-top:12px">'+ic('warn')+'<div>'+
+        '<b>These codes cannot be tied to this cab.</b>'+
+        '<p style="margin:6px 0">Every code is worked out from the Cab ID, and this cab has none '+
+        'on the sheet, so it shares a code space with any other cab in the same state &mdash; and '+
+        'regenerating one set would regenerate them all.</p>'+
+        'Run <span class="mono">repairBlankCabIds()</span> once in Apps Script, pull the sheet, '+
+        'then make the codes again.</div></div>';
+    }
+    if(s.otpDone && c.id){
       h+='<div class="scroll" style="margin-top:12px"><table class="t"><thead><tr><th>Rider</th>'+
         DAYS.map(function(d){return '<th colspan="2" style="text-align:center">'+d+'</th>';}).join('')+
         '</tr><tr><th></th>'+DAYS.map(function(){
@@ -14811,6 +14824,31 @@ function syncLiveSheetData(){
   if(!liveOn()) return;
   var d = LIVE.data;
 
+  /* ---------------------------------------------------------------
+     AN ALLOTMENT IN PROGRESS MUST SURVIVE A REFRESH
+
+     SCHED holds two different things: allotments SAVED on the ScheduledCabs sheet,
+     and the one being filled in right now, which is not on any sheet until Assign
+     is pressed. Clearing the whole array and rebuilding it from the sheet threw the
+     second kind away - so a driver and vehicle chosen in step 1, and the codes and
+     dates entered in step 2, vanished at the next auto-refresh, roughly every 20
+     seconds. That is why the codes appeared and then disappeared.
+
+     Keep the drafts: an entry whose cab has no row on the sheet yet. A saved row
+     always wins, so nothing stale can shadow what the sheet says.
+  --------------------------------------------------------------- */
+  var savedCabIds = {};
+  (Array.isArray(d && d.scheduledCabs) ? d.scheduledCabs : []).forEach(function(r){
+    var id = String(r['CabID'] || r['Cab ID'] || '').trim();
+    if(id) savedCabIds[id] = true;
+  });
+  var drafts = SCHED.filter(function(x){
+    if(!x || savedCabIds[x.cab]) return false;
+    /* only keep a draft somebody has actually started filling in */
+    return !!(x.drv || x.veh || x.pair || x.drvName || x.plate ||
+              x.otpMorning || x.otpEvening || x.start || x.end);
+  });
+
   // Reset non-core operational arrays unconditionally so demo or stale data never bleeds into live state
   SCHED.length = 0;
   DRIVERS.length = 0;
@@ -15122,6 +15160,12 @@ function syncLiveSheetData(){
       }
     });
   }
+
+  /* Put back the allotments still being filled in, now that the saved ones are
+     loaded. A saved row always wins, so a draft can never shadow the sheet. */
+  drafts.forEach(function(x){
+    if(!SCHED.some(function(y){ return y.cab === x.cab; })) SCHED.push(x);
+  });
 
   // 4. POOLS -> POOLS
   if(d.pools && Array.isArray(d.pools)){
