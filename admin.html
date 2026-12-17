@@ -2713,7 +2713,7 @@ var W={dist:50,cover:30,round:20};
    where sharing stops paying for itself. */
 var DIST_FLOOR=2.0;
 function evalPool(p){
-  var out={reasons:[],feasible:false,score:0,parts:{}};
+  var out={reasons:[],warnings:[],feasible:false,score:0,parts:{}};
   var g=grid(p);
   out.grid=g;
   if(!p.riders.length){ out.reasons.push('Nobody in it yet.'); return out; }
@@ -2741,9 +2741,32 @@ function evalPool(p){
     if(areas.indexOf(a)<0) areas.push(a);
   });
   out.areas=areas;
-  if(areas.length>1)
-    out.reasons.push('Offices are in '+areas.length+' different areas ('+areas.join(', ')+
-      '). One pool serves one part of town.');
+  if(areas.length>1){
+    /* "One pool, one part of town" was a hard refusal, which blocked pools that are
+       perfectly sound: offices a kilometre apart can fall either side of a zone
+       boundary and resolve to two names. What actually has to hold is that the pool
+       can be priced as one product - every rider paying the same fare. When it can,
+       this is a warning for the admin to weigh, not a refusal. When the fares differ,
+       one pool genuinely cannot price them, so it stays a refusal. */
+    var fares=[], unpriced=false;
+    p.riders.forEach(function(r){
+      var c=cus(r.cus); if(!c){ unpriced=true; return; }
+      var f=null;
+      try{ f=priceFor(p.leg==='login'?'login':'logout', c.home, c.office, p.seater); }catch(err){ f=null; }
+      if(f==null || !isFinite(Number(f))) unpriced=true; else fares.push(Number(f));
+    });
+    var sameFare = !unpriced && fares.length===p.riders.length &&
+                   fares.every(function(f){ return f===fares[0]; });
+    if(sameFare){
+      out.warnings.push('Offices are in '+areas.length+' different areas ('+areas.join(', ')+
+        '), but every rider pays the same '+money(fares[0])+' a day, so the pool prices as one '+
+        'product. Check the detour below before sending it to a cab.');
+    } else {
+      out.reasons.push('Offices are in '+areas.length+' different areas ('+areas.join(', ')+
+        ') and the riders do not all pay the same fare, so one pool cannot price them. '+
+        'Set the missing pair in Zones and Pricing, or split the pool.');
+    }
+  }
 
   /* gate 1 and 2: how far apart each end is */
   var hs=spread(e.homes), os=spread(e.offices);
@@ -4229,7 +4252,8 @@ function railHtml(){
 function shell(body,ph){
   return railHtml()+'<div class="main h-'+hueOf(S.nav)+'">'+
     '<div class="topbar"><div class="srch">'+ic('srch')+
-    '<input placeholder="Search by customer, pool, cab or route…" id="gq"><span class="kbd">⌘K</span>'+
+    '<input placeholder="Customer ID, pool ID, cab ID, name or phone…" id="gq" value="'+
+      esc(S.gq||'')+'"><span class="kbd">⌘K</span>'+
     '</div></div><div class="page">'+ph+
     /* the one thing you must never be unsure about is whether what you
        are looking at is real, so the banner rides on every screen */
@@ -6592,7 +6616,8 @@ function SCRregs(){
     if(sub==='placed'&& r.st!=='placed') return false;
     if(sub==='ref'   && !r.ref) return false;
     if(sub==='all') {}
-    if(q) return (r.nm+' '+r.ph+' '+r.home+' '+r.office+' '+r.id).toLowerCase().indexOf(q)>=0;
+    if(q) return (r.nm+' '+r.ph+' '+r.home+' '+r.office+' '+r.id+' '+
+      poolIdsForRef(r.cus||r.id).join(' ')).toLowerCase().indexOf(q)>=0;
     return true;
   });
 
@@ -6637,7 +6662,7 @@ function SCRregs(){
     rtab('all','Everyone',REGS.length)+'</div>';
 
   h+='<div class="filters"><div class="fbox">'+ic('srch')+
-    '<input id="regq" placeholder="Name, phone, area or office…" value="'+esc(S.regQ||'')+'"></div></div>';
+    '<input id="regq" placeholder="Name, customer ID, phone, pool ID, cab ID, area or office…" value="'+esc(S.regQ||'')+'"></div></div>';
 
   h+='<div class="why info" style="margin-top:12px">'+ic('info')+'<div><b>Both categories count towards '+
     'demand.</b> A waitlisted rider is somebody who said yes and we could not serve — they are in the '+
@@ -6950,6 +6975,22 @@ function opsNumber(){
    on this build - every rider reads "no pool" even when POOLS plainly names them. So
    look the rider up in POOLS, which is the authoritative list, and accept either a
    plain ref or a rider object, because both shapes occur. */
+/* Searching a pool or cab ID is how an admin arrives here - from the Pooling tab, or
+   from a driver quoting a cab. So a rider matches on the IDs they are part of, not
+   only on what they typed at registration. */
+function poolIdsForRef(ref){
+  var ids=[];
+  if(!ref || typeof poolForRider!=='function') return ids;
+  ['login','logout'].forEach(function(k){
+    var pp=poolForRider(ref,k);
+    if(!pp) return;
+    ids.push(pp.id);
+    var cb=(typeof cabOfPool==='function') ? cabOfPool(pp.id) : null;
+    if(cb) ids.push(cb.id);
+  });
+  return ids;
+}
+
 function poolForRider(ref, leg){
   if(!ref || typeof POOLS==='undefined') return null;
   var want=String(ref);
@@ -8445,6 +8486,23 @@ document.addEventListener('input',function(ev){
     var el=document.getElementById('pq'); if(el){ el.focus(); el.setSelectionRange(v.length,v.length); } }
   if(id==='msgnums'){ S.msgNums=ev.target.value; return; }
   if(id==='msgbody'){ S.msgBody=ev.target.value; S.msgKeyed=S.msgTpl||'ready'; return; }
+  /* The header search box had no handler at all: typing a pool ID or a customer ID
+     into it did nothing, silently. It now routes the query to the tab that can answer
+     it - a pool or cab ID to Pooling, anything else to Registrations - and hands the
+     text to that tab's own filter. */
+  if(id==='gq'){
+    var gqv=String(ev.target.value||'').trim();
+    S.gq=gqv;
+    if(gqv){
+      if(/^PL-/i.test(gqv)){ S.nav='pool'; S.regQ=gqv; }
+      else if(/^CAB/i.test(gqv)){ S.nav='cabs'; S.regQ=gqv; }
+      else { S.nav='regs'; S.regQ=gqv; }
+    }
+    paint();
+    var eg=document.getElementById('gq');
+    if(eg){ eg.value=gqv; eg.focus(); eg.setSelectionRange(gqv.length,gqv.length); }
+    return;
+  }
   if(id==='regq'){ S.regQ=ev.target.value; var v5=ev.target.value; paint();
     var e5=document.getElementById('regq'); if(e5){ e5.focus(); e5.setSelectionRange(v5.length,v5.length); } }
   if(id==='ridesq'){ S.ridesQ=ev.target.value; var v4=ev.target.value; paint();
@@ -9241,6 +9299,11 @@ function cardFoot(p,e,st,ps){
          (e.feasible?'Send to New Cabs →':'Send it anyway, over the limit →')+'</button>'
        : '<button class="bt" disabled title="A pool goes to New Cabs only when every seat is taken every weekday">'+
          'Send to New Cabs</button>');
+  /* Warnings are things the admin should see and may still proceed past, so they show
+     whether or not the pool is otherwise fine. */
+  (e.warnings||[]).forEach(function(w){
+    h+='<div class="footwhy">'+ic('warn')+'<span><b>Worth a look.</b> '+esc(w)+'</span></div>';
+  });
   if(!(g.full&&e.feasible)){
     h+='<div class="footwhy'+(e.feasible?'':' bad')+'">'+ic(e.feasible?'info':'warn')+'<span>'+
       (!e.feasible
@@ -15282,7 +15345,7 @@ function liveRegs(){
     var searchStr = [
       r['Name'], r['Ref'], r['WhatsApp'], r['Home'], r['Office'],
       r['Company'], r['Emergency name'], r['Emergency phone']
-    ].join(' ').toLowerCase();
+    ].concat(poolIdsForRef(r['Ref'])).join(' ').toLowerCase();
     return searchStr.indexOf(q) >= 0;
   });
 
@@ -15305,7 +15368,7 @@ function liveRegs(){
     '</div>';
 
   h += '<div class="filters"><div class="fbox">'+ic('srch')+
-    '<input id="regq" placeholder="Search by name, reference, phone, area, office, emergency contact…" value="'+
+    '<input id="regq" placeholder="Name, customer ID, phone, pool ID, cab ID, area or office…" value="'+
     esc(S.regQ||'')+'"></div><span class="by" style="margin:0">'+show.length+' of '+
     leads.length+' riders</span></div>';
 
@@ -15359,7 +15422,7 @@ function liveUsers(){
     var searchStr = [
       r['Name'], r['Ref'], r['WhatsApp'], r['Home'], r['Office'],
       r['Company'], r['Emergency name'], r['Emergency phone']
-    ].join(' ').toLowerCase();
+    ].concat(poolIdsForRef(r['Ref'])).join(' ').toLowerCase();
     return searchStr.indexOf(q) >= 0;
   });
 

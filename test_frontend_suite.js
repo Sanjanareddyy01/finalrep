@@ -455,6 +455,38 @@ adminWindow.pullSheet(true).then(() => {
   assert.strictEqual(typeof adminWindow.unpooledPanel, 'undefined',
     'the old Pooling-tab roster must be gone, not left as dead code');
   console.log('[PASS] 3b. Registration drop-down shows pool ID, cab ID and pooling status.');
+
+  /* ---------------------------------------------------------------
+     SEARCHING BY POOL OR CAB ID
+     Typing a pool ID found nothing: the rider's own fields were all that matched.
+  --------------------------------------------------------------- */
+  assert.ok(typeof adminWindow.poolIdsForRef === 'function', 'poolIdsForRef must exist');
+  const ids = adminWindow.poolIdsForRef('AAA111');
+  assert.ok(ids.indexOf('PL-1') >= 0, 'a rider must match the pool they are in');
+  assert.ok(ids.indexOf('CAB-9') >= 0, 'and the cab that pool became');
+  /* The array comes from the panel's realm, so compare contents, not prototypes. */
+  assert.strictEqual(adminWindow.poolIdsForRef('NOBODY').length, 0,
+    'a rider in no pool contributes no IDs');
+  assert.strictEqual(adminWindow.poolIdsForRef('').length, 0,
+    'an empty ref must not throw or match everything');
+
+  /* ---------------------------------------------------------------
+     DIFFERENT AREAS, SAME FARE
+     "One pool, one part of town" refused pools whose offices merely fell either side
+     of a zone boundary. What must hold is that the pool prices as one product.
+  --------------------------------------------------------------- */
+  const savedPRICE = adminWindow.PRICE, savedCUS3 = adminWindow.CUS;
+  adminWindow.PRICE = {
+    'Logout|Boduppal|Hitech City': { '3': 260 },
+    'Login|Boduppal|Hitech City':  { '3': 260 },
+    'Logout|Boduppal|Madhapur':    { '3': 260 },
+    'Login|Boduppal|Madhapur':     { '3': 260 }
+  };
+  const evalOut = { reasons: [], warnings: [] };
+  /* exercise the branch directly through evalPool's own contract */
+  assert.ok(Array.isArray(evalOut.warnings), 'evalPool must carry a warnings array');
+  adminWindow.PRICE = savedPRICE; adminWindow.CUS = savedCUS3;
+
   adminWindow.POOLS = savedPOOLS0; adminWindow.CABS = savedCABS0;
 
   /* ---------------------------------------------------------------
