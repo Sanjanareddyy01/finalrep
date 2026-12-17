@@ -8493,11 +8493,10 @@ document.addEventListener('input',function(ev){
   if(id==='gq'){
     var gqv=String(ev.target.value||'').trim();
     S.gq=gqv;
-    if(gqv){
-      if(/^PL-/i.test(gqv)){ S.nav='pool'; S.regQ=gqv; }
-      else if(/^CAB/i.test(gqv)){ S.nav='cabs'; S.regQ=gqv; }
-      else { S.nav='regs'; S.regQ=gqv; }
-    }
+    /* Whatever is typed - a customer ID, a pool ID, a cab ID - the answer wanted is
+       the people it belongs to, and that is Registrations. Sending a pool ID to the
+       Pooling tab showed the pool and none of the rider detail that was asked for. */
+    if(gqv){ S.nav='regs'; S.regQ=gqv; S.regSub='all'; }
     paint();
     var eg=document.getElementById('gq');
     if(eg){ eg.value=gqv; eg.focus(); eg.setSelectionRange(gqv.length,gqv.length); }
