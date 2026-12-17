@@ -159,11 +159,28 @@ function haversineDistKm_(lat1, lon1, lat2, lon2) {
    being pooled twice: anyone already in a live Pool or Cab is excluded above as
    already_allocated, whatever their status says.
 
-   timings (registration unfinished), waitlist and declined stay out. */
-var POOLABLE_STATUSES_ = ['filling', 'confirmed', 'checking', 'verified'];
+   waitlist and declined stay out.
+
+   TWO TIERS, because planning and committing are not the same promise.
+
+   'timings' is set the moment a rider finishes choosing their times and days and
+   moves on to the price screen, so their travel data is settled - they simply have
+   not passed pricing yet. Keeping them out of the PLAN made them invisible: they
+   appeared nowhere in the Pooling tab and nothing said why. They belong in a pool.
+
+   What they must not do is be handed over to a real cab, which commits a seat and
+   starts the payment flow for someone who has not seen the price. So handover keeps
+   the stricter list. */
+var POOLABLE_STATUSES_  = ['timings', 'filling', 'confirmed', 'checking', 'verified'];
+var HANDOVER_STATUSES_  = ['filling', 'confirmed', 'checking', 'verified'];
 
 function isPoolableStatus_(st) {
   return POOLABLE_STATUSES_.indexOf(String(st || '').trim().toLowerCase()) >= 0;
+}
+
+/* Ready to be committed to a cab, not merely planned into a pool. */
+function isHandoverStatus_(st) {
+  return HANDOVER_STATUSES_.indexOf(String(st || '').trim().toLowerCase()) >= 0;
 }
 
 /* ============================================================================

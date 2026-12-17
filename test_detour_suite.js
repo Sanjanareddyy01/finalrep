@@ -437,17 +437,26 @@ const seatedRefs = (g ? g.members : []).map(m => m.ref);
 ok('a confirmed rider is pooled alongside a filling one',
    seatedRefs.indexOf('ST1') >= 0 && seatedRefs.indexOf('ST2') >= 0, seatedRefs);
 
-ok('a half-registered rider (timings) is still not pooled',
-   seatedRefs.indexOf('ST3') < 0, seatedRefs);
+/* TWO TIERS. 'timings' means the rider has chosen their times and days and is on
+   the price screen, so their travel data is settled and they belong in the plan -
+   leaving them out made them invisible in the Pooling tab. What they must not do is
+   be handed over to a real cab, which commits a seat and starts their payment. */
+ok('a rider on the price screen (timings) IS pooled, not left invisible',
+   seatedRefs.indexOf('ST3') >= 0, seatedRefs);
 
-/* The part that made this invisible. */
+ok('but handover still refuses them, because they have not seen the price',
+   typeof E.sb.isHandoverStatus_ === 'function' && !E.sb.isHandoverStatus_('timings'));
+
+ok('while the settled statuses stay handover-ready',
+   ['filling','confirmed','checking','verified'].every(st => E.sb.isHandoverStatus_(st)));
+
+/* A status that is genuinely not ready must still be kept out and reported. */
 const skipped = pl.skipped || [];
-const st3 = skipped.filter(x => x.ref === 'ST3')[0];
-ok('the skipped rider is reported, not dropped silently',
-   !!st3 && st3.reason === 'status_not_poolable', skipped);
-
-ok('and the report names the status that caused it',
-   st3 && st3.status === 'timings' && /filling/.test(st3.poolableWhen || ''), st3);
+const st4 = skipped.filter(x => x.ref === 'ST4')[0];
+ok('a waitlisted rider is still kept out of the plan',
+   seatedRefs.indexOf('ST4') < 0, seatedRefs);
+ok('and is reported, not dropped silently',
+   !!st4 && st4.reason === 'waitlisted', skipped);
 
 ok('a waitlisted rider is reported too',
    skipped.some(x => x.ref === 'ST4' && x.reason === 'waitlisted'), skipped);

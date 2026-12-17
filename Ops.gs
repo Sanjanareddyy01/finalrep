@@ -93,7 +93,10 @@ function handoverPool_(p) {
       if (!lead) { problems.push(m.ref + ': rider not found'); return; }
       /* Third copy of the poolable-status rule, now sharing the one definition in
          Pooling.gs so plan, commit and handover cannot drift apart again. */
-      if (!isPoolableStatus_(lead['Status'])) { problems.push(m.ref + ': status is ' + lead['Status'] + ', must be ' + POOLABLE_STATUSES_.join(' or ')); return; }
+      /* Handover commits a seat and starts the rider's payment flow, so it uses the
+         stricter list: a rider still on the price screen can sit in a pool but must
+         not be put in a cab. */
+      if (!isHandoverStatus_(lead['Status'])) { problems.push(m.ref + ': status is ' + lead['Status'] + ', must be ' + HANDOVER_STATUSES_.join(' or ')); return; }
       if (inCabs[m.ref + '|' + leg + '|' + j.time]) { problems.push(m.ref + ': already in a cab'); return; }
       var rm = checkRouteMatch_(lead, leg, route, zones, lim);
       if (!rm.ok) { problems.push(m.ref + ': ' + rm.reason); return; }
