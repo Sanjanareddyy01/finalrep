@@ -469,6 +469,36 @@ adminWindow.pullSheet(true).then(() => {
   assert.ok(/Asha/.test(names) && /Bhanu/.test(names),
     'the banner must name every rider it counts, not only the first');
   console.log('[PASS] 3c. One-way riders are not reported as waiting, and the banner names everyone.');
+  /* ---------------------------------------------------------------
+     ZONE LOOKUPS MUST ACCEPT EITHER VOCABULARY
+     Regression: the sheet writes Type as "Home"/"Office" while parts of the panel
+     ask for "pickup"/"drop". usableZones compared them literally, so a caller using
+     the travel words got zero zones and every pin lookup it fed fell back silently -
+     which is why an office pin never resolved and the registrations row printed the
+     company's whole served-zone list instead of the rider's actual drop area.
+  --------------------------------------------------------------- */
+  const savedZONES = adminWindow.ZONES;
+  adminWindow.ZONES = [
+    { nm:'Uppal',       ty:'Home',   lat:17.402509, lng:78.561256, km:5, geo:true, active:true },
+    { nm:'Hitech City', ty:'Office', lat:17.450484, lng:78.379757, km:5, geo:true, active:true },
+    { nm:'Madhapur',    ty:'Office', lat:17.440556, lng:78.391111, km:5, geo:true, active:true }
+  ];
+  assert.strictEqual(adminWindow.usableZones('Office').length, 2, '"Office" must find the office zones');
+  assert.strictEqual(adminWindow.usableZones('drop').length, 2, '"drop" must find the same office zones');
+  assert.strictEqual(adminWindow.usableZones('Home').length, 1, '"Home" must find the home zones');
+  assert.strictEqual(adminWindow.usableZones('pickup').length, 1, '"pickup" must find the same home zones');
+
+  /* and the office label resolves to ONE area, not the whole served list */
+  const fullList = 'Intel \u00b7 Hitech City / Madhapur / Jubilee Hills / Gachibowli';
+  const area = adminWindow.offArea(fullList, '17.44830, 78.39150');
+  assert.ok(!/\//.test(area),
+    'the drop area must be one area, never the whole slash-separated list (got: ' + area + ')');
+  assert.strictEqual(area, 'Madhapur', 'the pin must decide which area it is');
+  assert.strictEqual(adminWindow.offArea(fullList, ''), 'Hitech City',
+    'with no pin it must still fall back to a single area, not the list');
+  console.log('[PASS] 3d. Zone lookups accept either vocabulary; drop area resolves to one area.');
+  adminWindow.ZONES = savedZONES;
+
   adminWindow.CUS = savedCUS2;
   adminWindow.POOLS = savedPOOLS;
 

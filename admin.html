@@ -2216,7 +2216,10 @@ function offArea(n, pin){
   /* Then the rider's pin, resolved against the drop circles. This is the honest
      answer: where the office actually IS. */
   var ll=parsePin(pin);
-  if(ll && typeof zoneAt==='function'){ var z=zoneAt(ll,'drop'); if(z && z.zone) return z.zone; }
+  /* Zone rows carry their name as .nm; .zone alone was always undefined, so this
+     branch never fired and every office fell through to the label below. */
+  if(ll && typeof zoneAt==='function'){ var z=zoneAt(ll,'Office');
+    var zn=z&&(z.zone||z.nm); if(zn) return zn; }
   /* Finally the label. An office is written "<company> · <zones>", so the part
      after the separator is the area; returning the WHOLE label (what this used to
      do) made every company look like its own part of town. */
@@ -2279,11 +2282,24 @@ var RATE = { 4:212, 3:260 };          /* the fallback, used only if no pair is p
    can be inside. A row missing any of those is not a circle of radius zero — it is an
    unanswered question, and treating it as the former is what put every rider on the
    waitlist. Those rows are surfaced by ZGAPS instead. */
+/* The sheet writes Type as "Home" or "Office", while parts of the panel ask for
+   "pickup" and "drop". usableZones compared the two literally, so a caller using
+   the travel vocabulary got ZERO zones back and every pin-based lookup it fed -
+   zoneAt, offArea, inZoneAt - silently fell back to a label or to "no circles set
+   up". Both vocabularies mean the same two ends of a commute, so accept either. */
+function zoneTypeKey(t){
+  var k=String(t==null?'':t).trim().toLowerCase();
+  if(k==='home'||k==='pickup') return 'home';
+  if(k==='office'||k==='drop') return 'office';
+  return k;
+}
+
 function usableZones(ty){
   if(typeof ZONES==='undefined') return [];
+  var want=ty?zoneTypeKey(ty):'';
   return ZONES.filter(function(z){
     if(z.active===false) return false;
-    if(ty && z.ty!==ty) return false;
+    if(want && zoneTypeKey(z.ty)!==want) return false;
     return isFinite(Number(z.lat)) && isFinite(Number(z.lng)) &&
            isFinite(Number(z.km)) && Number(z.km)>0 && z.geo!==false;
   });
@@ -6676,7 +6692,10 @@ function regCard(r){
                      :'<span class="tag red dot">out of zone</span>')+
       (r.ref?'<span class="tag violet dot">Referred — same cab requested</span>'
            :r.src?'<span class="tag violet">'+esc(r.src)+'</span>':'')+'</div>'+
-    '<div class="pcroute">'+esc(r.home)+' → '+esc(r.office)+'</div>'+
+    /* An office is stored as "<company> · <every zone that company serves>", so printing
+       it raw showed "Hitech City / Madhapur / Jubilee Hills / ..." on every row. Resolve
+       it to the one area this rider actually travels to. */
+    '<div class="pcroute">'+esc(zoneName(r.home))+' → '+esc(offArea(r.office, r.officePin||r.offPin))+'</div>'+
     '<div class="pcfacts"><span class="mono">'+esc(r.id)+'</span>'+
       '<span>'+esc(r.ph)+'</span>'+
       '<span>'+(r.loginDays.length?'login '+esc(r.loginAt):'no login')+'</span>'+
