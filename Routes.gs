@@ -493,9 +493,33 @@ function retireRoute_(p) {
   }
 }
 
+/* ---------------------------------------------------------------
+   APPENDING A ROW WITHOUT LOSING HALF OF IT
+
+   This matched the object's keys against the sheet's headers EXACTLY, while every
+   other part of the code matches them through normCol_, which ignores spaces, case
+   and underscores. So a sheet whose header reads "Cab ID" silently dropped a value
+   written as CabID: the row was appended with that cell blank and nothing said so.
+   That is how every cab ended up with no Cab ID and no Pool ID - which in turn left
+   the panel's "Check it" buttons pointing at an empty cab, so they opened the wrong
+   rider or nothing at all. The Leg column was lost the same way earlier.
+
+   Matching the way the rest of the code matches means a header's spelling no longer
+   decides whether the data survives.
+--------------------------------------------------------------- */
 function routeAppend_(sh, obj) {
   var head = headers_(sh);
-  var row = head.map(function (h) { return obj[h] !== undefined ? obj[h] : ''; });
+
+  /* key by normalised name, so CabID, "Cab ID" and cab_id are one column */
+  var byNorm = {};
+  Object.keys(obj || {}).forEach(function (k) {
+    if (obj[k] !== undefined) byNorm[normCol_(k)] = obj[k];
+  });
+
+  var row = head.map(function (h) {
+    var v = byNorm[normCol_(h)];
+    return v !== undefined ? v : '';
+  });
   sh.appendRow(row);
 }
 

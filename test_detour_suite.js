@@ -1071,6 +1071,41 @@ ok('and the reason given is allocation, not status',
      !!(dup && dup.ok === false), { answer: dup });
 })();
 
+/* ---------------------------------------------------------------
+   A ROW MUST NOT LOSE CELLS TO HEADER SPELLING
+   Regression, seen live: routeAppend_ matched the object's keys against the sheet's
+   headers EXACTLY, while everything else matches through normCol_. A sheet whose
+   header reads "Cab ID" silently dropped a value written as CabID, so every cab was
+   appended with a blank Cab ID and Pool ID - which left the panel's "Check it"
+   buttons all pointing at an empty cab.
+--------------------------------------------------------------- */
+(function headerSpelling() {
+  const H = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(H.ensure);
+
+  const sh = H.sb.SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Cabs');
+  /* rewrite the headers the way the live sheet actually spells them */
+  const spaced = ['Cab ID','Pool ID','Leg','Seater','Time','Route','Venue','Price',
+                  'HandedAt','Status','RidersJSON','AllottedDate'];
+  sh.getRange(1, 1, 1, spaced.length).setValues([spaced]);
+
+  H.sb.routeAppend_(sh, {
+    CabID: 'CAB-TEST1', PoolID: 'PL-TEST1', Leg: 'login', Seater: 3,
+    Status: 'handed', RidersJSON: '[]'
+  });
+
+  const rows = H.rows('Cabs');
+  const row = rows[rows.length - 1];
+  ok('append: a CabID value survives a sheet headed "Cab ID"',
+     String(row['Cab ID']) === 'CAB-TEST1', { got: row['Cab ID'] });
+  ok('append: and PoolID survives a sheet headed "Pool ID"',
+     String(row['Pool ID']) === 'PL-TEST1', { got: row['Pool ID'] });
+  ok('append: a column whose spelling already matched is untouched',
+     String(row['Leg']) === 'login' && String(row['Status']) === 'handed');
+  ok('append: a header the object says nothing about is left empty, not undefined',
+     String(row['Venue'] === undefined ? '' : row['Venue']) === '');
+})();
+
 console.log('\n=============================================');
 console.log('DETOUR SUITE: ' + pass + ' / ' + (pass + fail) + ' PASSED');
 console.log('=============================================');

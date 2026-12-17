@@ -78,6 +78,79 @@ var STEP = {
    the column can be read without a key.
 --------------------------------------------------------------- */
 /* ---------------------------------------------------------------
+   ONE-TIME REPAIR FOR CAB ROWS WRITTEN WITH A BLANK ID
+
+   routeAppend_ used to match headers exactly, so a sheet whose header reads
+   "Cab ID" dropped a value written as CabID. Rows appended before that was fixed
+   carry a blank Cab ID and Pool ID, which leaves the panel unable to tell one cab
+   from another - its "Check it" buttons all point at an empty id.
+
+   Run this once from the editor (Run > repairBlankCabIds). It fills a blank Cab ID
+   with a fresh one, and recovers Pool ID by matching the cab's riders back to the
+   pool that holds them. It never overwrites an ID that is already there.
+--------------------------------------------------------------- */
+function repairBlankCabIds() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Cabs');
+  if (!sh) return { ok: false, error: 'No Cabs sheet' };
+
+  var lastRow = sh.getLastRow();
+  if (lastRow < 2) return { ok: true, changed: 0, rows: [] };
+
+  var head = headers_(sh);
+  var iCab  = findColIdx_(head, 'CabID');
+  var iPool = findColIdx_(head, 'PoolID');
+  var iLeg  = findColIdx_(head, 'Leg');
+  var iRJ   = findColIdx_(head, 'RidersJSON');
+  if (iCab < 0 || iRJ < 0) return { ok: false, error: 'Cabs is missing Cab ID or RidersJSON' };
+
+  /* pool id -> the refs it holds, so a cab can be matched back to its pool */
+  var pools = rows_('Pools').map(function (p) {
+    var refs = [];
+    try { refs = (JSON.parse(String(p['Riders'] || '{}')).members || []).map(function (m) { return m.ref; }); }
+    catch (e) {}
+    return { id: String(p['Pool ID'] || p['PoolID'] || ''),
+             leg: String(p['Leg'] || 'login').toLowerCase(), refs: refs };
+  });
+
+  var values = sh.getRange(1, 1, lastRow, sh.getLastColumn()).getValues();
+  var changed = [];
+
+  for (var r = 1; r < values.length; r++) {
+    var cabId = String(values[r][iCab] || '').trim();
+    var poolId = iPool >= 0 ? String(values[r][iPool] || '').trim() : 'skip';
+    if (cabId && poolId) continue;
+
+    var refs = [];
+    try { refs = JSON.parse(String(values[r][iRJ] || '[]')).map(function (x) { return x.cus; }); }
+    catch (e) {}
+    var leg = iLeg >= 0 ? String(values[r][iLeg] || 'login').toLowerCase() : '';
+
+    var fixed = { row: r + 1 };
+
+    if (!cabId) {
+      cabId = 'CAB-' + Utilities.getUuid().slice(0, 8).toUpperCase();
+      sh.getRange(r + 1, iCab + 1).setValue(cabId);
+      fixed.cabId = cabId;
+    }
+
+    if (iPool >= 0 && !poolId) {
+      var hit = pools.filter(function (p) {
+        if (leg && p.leg && p.leg !== leg) return false;
+        return refs.length && refs.every(function (ref) { return p.refs.indexOf(ref) >= 0; });
+      })[0];
+      if (hit && hit.id) {
+        sh.getRange(r + 1, iPool + 1).setValue(hit.id);
+        fixed.poolId = hit.id;
+      } else {
+        fixed.poolId = '(no pool matched these riders)';
+      }
+    }
+    changed.push(fixed);
+  }
+  return { ok: true, changed: changed.length, rows: changed };
+}
+
+/* ---------------------------------------------------------------
    ONE-TIME REPAIR FOR ROWS ALREADY CARRYING A STALE TIME
 
    saveLead_ now clears the leg a one-way rider is not travelling, but it only runs

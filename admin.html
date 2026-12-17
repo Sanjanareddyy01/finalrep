@@ -9091,7 +9091,14 @@ SCRpool = function(){
       '<div class="fbox"><input id="pq2" placeholder="Pool ID, customer, area or route…" value="'+
       esc(S.poolQ)+'"></div></div>';
 
-  h = poolApprovalCard() + srvPlanCard() + srvProposedCards() + h;
+  /* The approval banner is gone. Approving a pool does NOT gate anything: handover
+     accepts an open pool just as readily, and riderStatus_ already reports a handed
+     pool as approved, so riders of a sent cab are told it is confirmed either way.
+     Its only effect is to tell riders "confirmed" EARLY, before the cab is sent -
+     useful occasionally, not something owed on every pool. Standing there counting
+     unapproved pools made an optional step look like a debt. The Approve button
+     stays on each pool card for when it is actually wanted. */
+  h = srvPlanCard() + srvProposedCards() + h;
   return shell(h, head('pool','Pooling Centre',
     'Match riders into the best pools using the scoring system. A pool is one leg — login and logout '+
     'are matched separately — and it is full only when every seat is taken on every weekday.',
@@ -9321,6 +9328,13 @@ function cardFoot(p,e,st,ps){
   h+='<button class="bt gh" data-addflow="'+p.id+'">'+ic('plus')+'Add rider</button>'+
      '<button class="bt" data-swapflow="'+p.id+'">'+ic('swap')+'Swap riders</button>'+
      '<button class="bt" data-reco="'+p.id+'">'+ic('bolt')+'What should I do with it</button>'+
+     /* Approval is optional - it only tells the riders "confirmed" before the cab is
+        sent - so it belongs on the pool it concerns, not in a banner counting debts. */
+     (g.full
+       ? (p.state==='approved'
+           ? '<button class="bt" data-unapprove="'+esc(p.id)+'" title="Riders go back to being told the cab is still forming">Undo approval</button>'
+           : '<button class="bt" data-approve="'+esc(p.id)+'" title="Tells the riders their cab is confirmed, before it is sent to a cab">Tell the riders it is confirmed</button>')
+       : '')+
      '<span class="sp"></span>'+
      (g.full
        ? '<button class="bt '+(e.feasible?'pri':'danger')+'" data-handflow="'+p.id+'">'+ic('cab')+
