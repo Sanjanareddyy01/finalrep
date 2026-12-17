@@ -2466,12 +2466,31 @@ function zoneDataProblems(){
 function priceFor(leg,home,office,seater){
   var hz=zoneOf(home), oz=zoneOf(office);
   if(typeof PRICE!=='undefined' && hz && oz){
-    var row=PRICE[(leg==='login'?'Login':'Logout')+'|'+hz.nm+'|'+oz.nm];
+    /* The grid is keyed by where the cab STARTS and where it ENDS, so an evening row
+       is stored office-first: PRICE['Logout|' + office + '|' + home]. This looked it
+       up home-first, which never matched, and the Login fallback below quietly
+       returned the morning rate instead. Any evening price that differed from the
+       morning one was therefore ignored and the rider charged the morning rate. */
+    var key = (leg==='logout')
+      ? 'Logout|'+oz.nm+'|'+hz.nm
+      : 'Login|'+hz.nm+'|'+oz.nm;
+    var row=PRICE[key];
     if(row && row[String(seater)]) return row[String(seater)];
+    /* Only now fall back to the other leg, for a pair priced one way only. */
     var row2=PRICE['Login|'+hz.nm+'|'+oz.nm];
     if(row2 && row2[String(seater)]) return row2[String(seater)];
   }
   return RATE[seater] || RATE[4];
+}
+
+/* Is this pair actually priced for this leg, or is a fallback standing in? The
+   difference matters: a fallback price is a guess the admin has not approved. */
+function pricedFor(leg,home,office,seater){
+  var hz=zoneOf(home), oz=zoneOf(office);
+  if(typeof PRICE==='undefined' || !hz || !oz) return false;
+  var key = (leg==='logout') ? 'Logout|'+oz.nm+'|'+hz.nm : 'Login|'+hz.nm+'|'+oz.nm;
+  var row=PRICE[key];
+  return !!(row && Number(row[String(seater)]) > 0);
 }
 function perDay(seater){ return RATE[seater] || RATE[4]; }
 /* What one rider owes for one leg for one week, priced on their own zone pair. */
@@ -4383,7 +4402,13 @@ function SCRpool(){
     '<div class="seg">'+
       seg('all','All ('+all.length+')')+seg('full','Full ('+nFull+')')+
       seg('part','Filling ('+nPart+')')+seg('broken','Blocked ('+nBad+')')+'</div>'+
-    '<button class="clr" data-pclr="1">Clear</button></div>';
+    '<button class="clr" data-pclr="1">Clear</button>'+
+    /* The plan control used to live on the standing banner. The banner now only
+       appears when it has something to report, so the control lives here, where it
+       is always reachable. */
+    '<button class="bt sm" data-srvplan="1" style="margin-left:auto">'+
+      ((S.srv&&S.srv.plan)?'Refresh the pooling plan':'Work out the pooling plan')+
+    '</button></div>';
 
   var shown=all.filter(function(x){ return poolMatch(x.p); });
   if(!shown.length) h+='<div class="empty"><b>Nothing matches</b>Clear the filters to see the rest.</div>';
@@ -16245,21 +16270,36 @@ function srvGroupDetail(g, gi){
 function srvPlanCard(){
   if(typeof liveOn!=='function' || !liveOn()) return '';
   var s=S.srv||{};
-  /* Just the state of the last check. The cabs it proposes are cards in the tab
-     (srvProposedCards) and every registration is in the roster below them, so
-     listing them again in here only buried them in a notice. */
-  var h='<div class="why info" style="margin:0 0 12px"><div style="flex:1;min-width:0"><b>Pooling plan</b> ';
-  if(s.busy) h+='<span>Working on it&hellip;</span>';
-  else if(s.err) h+='<span style="color:#B42323">'+esc(s.err)+'</span>';
-  else if(s.plan){
-    var g=s.plan.groups||[];
-    var seated=0; g.forEach(function(x){ seated+=((x.members||[]).length)||0; });
-    h+='<span>'+g.length+' cab'+(g.length===1?'':'s')+' matched'+
-       (seated?' &middot; '+seated+' rider'+(seated===1?'':'s')+' placed':'')+
-       '. They are listed below, with every other registration.</span>';
-  }
-  else h+='<span>Asks the backend which waiting riders can share a cab.</span>';
-  return h+'</div><button class="bt sm" data-srvplan="1">'+(s.plan?'Refresh':'Check now')+'</button></div>';
+
+  /* This used to be a standing banner: it sat at the top of the tab reporting
+     "N cabs matched" even when there was nothing to act on, which is noise on every
+     visit. It now appears only when it has something to say - the check is running,
+     the check failed, riders were left out, or the plan has never been run - and the
+     Refresh control lives on the tab header the rest of the time. */
+  if(s.busy)
+    return '<div class="why info" style="margin:0 0 12px"><div style="flex:1;min-width:0">'+
+      '<b>Pooling plan</b> <span>Working on it&hellip;</span></div></div>';
+
+  if(s.err)
+    return '<div class="why bad" style="margin:0 0 12px"><div style="flex:1;min-width:0">'+
+      '<b>The pooling plan could not be worked out.</b> <span>'+esc(s.err)+'</span></div>'+
+      '<button class="bt sm" data-srvplan="1">Try again</button></div>';
+
+  if(!s.plan)
+    return '<div class="why info" style="margin:0 0 12px"><div style="flex:1;min-width:0">'+
+      '<b>Pooling plan</b> <span>Not run yet &mdash; this asks the backend which waiting '+
+      'riders can share a cab.</span></div>'+
+      '<button class="bt sm" data-srvplan="1">Check now</button></div>';
+
+  /* A plan that seats everyone it could needs no banner at all. */
+  var left=((s.plan.skipped||[]).length)+
+           ((s.plan.excluded||[]).filter(function(e){ return e.reason!=='already_allocated'; }).length);
+  if(!left) return '';
+
+  return '<div class="why warn" style="margin:0 0 12px"><div style="flex:1;min-width:0">'+
+    '<b>'+left+' registration'+(left===1?'':'s')+' could not be pooled.</b> '+
+    '<span>Open the rider in Registrations to see why.</span></div>'+
+    '<button class="bt sm" data-srvplan="1">Refresh</button></div>';
 }
 
 document.addEventListener('click',function(ev){

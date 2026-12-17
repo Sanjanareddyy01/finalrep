@@ -79,8 +79,13 @@ function handoverPool_(p) {
     }
     var covered = Object.keys(cells).length;
 
-    var routes = rows_('Routes'), route = routes.filter(function (r) { return String(r['RouteID']) === String(j.routeId); })[0];
-    if (!route || String(route['Status']) !== 'approved') return { ok: false, error: 'The route for this pool is no longer approved' };
+    /* A pool can name a derived route that has no row of its own, so resolve it the
+       same way the planner and createPool_ do rather than refusing the pool. */
+    var routes = rows_('Routes');
+    var route = resolveRouteForPool_(String(j.routeId), routes);
+    if (!route || String(route['Status']) !== 'approved') {
+      return { ok: false, error: 'The route for this pool is no longer approved (' + String(j.routeId) + ')' };
+    }
     var zones = routeZoneLists_(), lim = routeLimits_(), pricing = rows_('Pricing');
     var inCabs = {};
     rows_('Cabs').forEach(function (c) {
@@ -112,7 +117,8 @@ function handoverPool_(p) {
     if (rows_('Cabs').some(function (c) { return String(c['CabID']) === cabId; })) return { ok: false, error: 'Cab ' + cabId + ' already exists.' };
     var handedAt = nowIso_();
     riders.forEach(function (r) { r.timerStart = handedAt; });
-    var stops = routeStopsOf_(String(route['RouteID'])), last = stops.length ? String(stops[stops.length - 1]['Zone']) : '';
+    var stops = route._stops || routeStopsOf_(String(route['RouteID']));
+    var last = stops.length ? String(stops[stops.length - 1]['Zone']) : '';
     routeAppend_(shC, { CabID: cabId, PoolID: poolId, Leg: leg, Seater: seater, Time: String(pool['Login time']),
       Route: String(route['PickupZones']).split('|').join(' / ') + (last ? ' \u2192 ' + last : ''), Venue: last, Price: total,
       HandedAt: handedAt, Status: 'handed', RidersJSON: JSON.stringify(riders), AllottedDate: '' });

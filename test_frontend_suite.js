@@ -373,10 +373,41 @@ adminWindow.pullSheet(true).then(() => {
      create button and the rider list live in srvProposedCards. The status card is
      only the state of the last check. */
   const planHtml = adminWindow.srvPlanCard();
-  assert.ok(planHtml.includes('data-srvplan') && /1 cab matched/.test(planHtml),
-    'the status card must report how many cabs were matched');
-  assert.ok(!planHtml.includes('data-srvcreate'),
-    'the status card must no longer carry the create button - that belongs on the cab card');
+  /* The banner is no longer a standing fixture: a plan that seats everyone it could
+     produces no banner at all, and it speaks up only when something needs attention. */
+  /* This fixture leaves one rider out, so the banner speaks up. */
+  assert.ok(/1 registration could not be pooled/.test(planHtml),
+    'a rider left out must be reported');
+
+  /* But a plan that seats everyone it could produces no banner at all - it is no
+     longer a standing fixture at the top of the tab. */
+  const savedSrv0 = adminWindow.S.srv;
+  adminWindow.S.srv = { plan: { groups: [{ leg:'login', time:'9:00 AM', seater:4,
+    members:[{ref:'A1'}] }], excluded: [{ ref:'D4', reason:'already_allocated' }], skipped: [] } };
+  assert.strictEqual(adminWindow.srvPlanCard(), '',
+    'a plan with nobody genuinely left out must produce no banner');
+  adminWindow.S.srv = savedSrv0;
+
+  const savedSrv = adminWindow.S.srv;
+  adminWindow.S.srv = { plan: { groups: [], skipped: [{ ref:'Z1', status:'timings' }],
+                                excluded: [{ ref:'Z2', reason:'route_mismatch' },
+                                           { ref:'Z3', reason:'already_allocated' }] } };
+  const warnHtml = adminWindow.srvPlanCard();
+  assert.ok(/2 registrations could not be pooled/.test(warnHtml),
+    'riders left out must be reported, and already_allocated must not be counted as left out');
+  assert.ok(warnHtml.includes('data-srvplan'), 'and the banner keeps a way to re-run the plan');
+
+  adminWindow.S.srv = { err: 'backend unreachable' };
+  assert.ok(/could not be worked out/.test(adminWindow.srvPlanCard()),
+    'a failed plan must say so rather than going quiet');
+
+  adminWindow.S.srv = {};
+  assert.ok(/Not run yet/.test(adminWindow.srvPlanCard()),
+    'a plan that has never run must offer to run');
+
+  adminWindow.S.srv = savedSrv;
+  assert.ok(!adminWindow.srvPlanCard().includes('data-srvcreate'),
+    'the banner must never carry the create button - that belongs on the cab card');
   const cardsHtml = adminWindow.srvProposedCards();
   assert.ok(cardsHtml.includes('data-srvcreate="0"'),
     'each proposed cab must carry its own button to pool the riders into it');

@@ -538,6 +538,30 @@ function routeReachable_(lead, leg, route) {
 }
 
 /* ---------------------------------------------------------------
+   ONE PLACE THAT RESOLVES A POOL'S ROUTE
+
+   A derived route (a reversed return leg, RT-...-REV) exists in memory only: the
+   planner builds it, so a pool can legitimately name a RouteID that no row in the
+   Routes sheet carries. Every stage that re-reads the route has to know that, and
+   each one that did not refused the pool with "the route for this pool is no longer
+   approved" - createPool_ hit this first, handoverPool_ hit it next. Resolving it in
+   one function keeps plan, create and handover from drifting apart a third time.
+--------------------------------------------------------------- */
+function resolveRouteForPool_(routeId, routes) {
+  routeId = String(routeId || '');
+  routes = routes || rows_('Routes');
+
+  var route = routes.filter(function (r) { return String(r['RouteID']) === routeId; })[0];
+  if (route) return route;
+
+  if (!/^RT-AUTO-|-REV$/.test(routeId)) return null;
+
+  var approved = routes.filter(function (r) { return String(r['Status']) === 'approved'; });
+  var derived = withDerivedRoutes_(approved, rows_('Leads'));
+  return derived.filter(function (r) { return String(r['RouteID']) === routeId; })[0] || null;
+}
+
+/* ---------------------------------------------------------------
    DERIVED RETURN ROUTES
 
    poolPlan_ only walks APPROVED routes, so a direction with no approved route
@@ -1089,11 +1113,7 @@ function createPool_(p) {
        corridor), which has no row of its own. Rebuild the same derived set the planner
        used and look the id up there, rather than refusing a pool the panel just
        offered. */
-    if (!route && /^RT-AUTO-|-REV$/.test(routeId)) {
-      var approved = routes.filter(function (r) { return String(r['Status']) === 'approved'; });
-      var derived = withDerivedRoutes_(approved, rows_('Leads'));
-      route = derived.filter(function (r) { return String(r['RouteID']) === routeId; })[0] || null;
-    }
+    if (!route) route = resolveRouteForPool_(routeId, routes);
     if (!route || String(route['Status']) !== 'approved') {
       return { ok: false, error: 'The route for this pool is no longer approved' };
     }
