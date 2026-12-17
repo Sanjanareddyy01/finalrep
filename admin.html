@@ -4259,7 +4259,6 @@ function poolMatch(p){
   if(S.poolFill==='full'   && !e.grid.full) return false;
   if(S.poolFill==='part'   && (e.grid.full || !e.feasible)) return false;
   if(S.poolFill==='broken' && e.feasible) return false;
-  if(S.poolFill==='none') return false;   /* this view lists riders, not pools */
   if(S.poolQ){
     var q=S.poolQ.toLowerCase(), hit=(p.id+' '+p.area+' '+p.dest+' '+p.at).toLowerCase().indexOf(q)>=0;
     p.riders.forEach(function(r){ var c=cus(r.cus);
@@ -6746,12 +6745,9 @@ function regCard(r){
       '<div><b>'+(z.ok?'In area':z.unset?'Cannot tell yet':'Out of area')+'.</b> '+esc(z.why)+'</div></div>'+
       (r.note?'<div class="sechd">Note</div><p style="font-size:12.5px;color:var(--ink-2)">'+
         esc(r.note)+'</p>':'')+
-      (r.st==='placed'&&c?'<div class="sechd">Where they went</div>'+
-        '<div class="riders">'+['login','logout'].map(function(k){
-          var l=c.legs[k];
-          return '<span class="rchip'+(l&&l.pool?'':' ghost')+'"><span class="av">'+
-            (k==='login'?'AM':'PM')+'</span><b>'+(l&&l.pool?l.pool:'no pool')+'</b></span>';
-        }).join('')+'</div>':'')+
+      /* This used to appear only once a rider was 'placed', which is exactly when it
+         was least needed: before that the row said nothing about pooling at all. */
+      regPoolBlock(r, c)+
     '</div></div></div>';
 
   h+='<div class="acts">'+
@@ -6943,6 +6939,70 @@ function opsNumber(){
 }
 
 /** The non-dismissed cab this customer is seated in, if any. */
+/* ---------------------------------------------------------------
+   WHERE THIS REGISTRATION STANDS IN POOLING
+
+   Shown inside the registration's drop-down, per leg: whether they are pooled, the
+   pool they are in, the cab that pool became once it is handed over, and - when they
+   are not pooled - the reason the planner gave, rather than nothing at all.
+--------------------------------------------------------------- */
+function regPoolBlock(r, c){
+  var legs=[['login','Morning','sun'],['logout','Logout','moon']];
+  var plan=(S.srv&&S.srv.plan)||null;
+
+  /* ref -> the proposed cab it would sit in, if the plan has been run */
+  var proposed={};
+  ((plan&&plan.groups)||[]).forEach(function(g,i){
+    (g.members||[]).forEach(function(m){ proposed[m.ref+'|'+g.leg]={n:i+1, time:g.time, seater:g.seater}; });
+  });
+  var why={}; ((plan&&plan.excluded)||[]).forEach(function(e){ why[e.ref]=e; });
+  var skip={}; ((plan&&plan.skipped)||[]).forEach(function(e){ skip[e.ref]=e; });
+
+  var ref=r.cus||r.id, h='<div class="sechd">Pooling status</div>';
+  var any=false;
+
+  legs.forEach(function(L){
+    var k=L[0];
+    var booked = (k==='login') ? (r.loginDays||[]).length : (r.logoutDays||[]).length;
+    if(!booked) return;
+    any=true;
+    var at = (k==='login') ? r.loginAt : r.logoutAt;
+    var leg = c && c.legs ? c.legs[k] : null;
+    var pid = leg && leg.pool ? leg.pool : '';
+    var p   = pid && typeof pool==='function' ? pool(pid) : null;
+    var cab = pid && typeof cabOfPool==='function' ? cabOfPool(pid) : null;
+    if(!cab && typeof cabForCus==='function') cab=cabForCus(ref);
+
+    var state, detail;
+    if(pid){
+      var seats = p ? ((p.riders||[]).length + ' of ' + p.seater + ' seats') : '';
+      state='<span class="tag good dot">pooled</span>';
+      detail='<dt>Pool ID</dt><dd class="mono"><b>'+esc(pid)+'</b>'+(seats?' <span class="id">'+esc(seats)+'</span>':'')+'</dd>'+
+             '<dt>Cab ID</dt><dd class="mono">'+(cab?'<b>'+esc(cab.id)+'</b>':'<span class="id">not sent to a cab yet</span>')+'</dd>';
+    } else if(proposed[ref+'|'+k]){
+      state='<span class="tag dot">matched, not created</span>';
+      detail='<dt>Pool ID</dt><dd class="id">proposed cab '+proposed[ref+'|'+k].n+' &mdash; create it in the Pooling tab</dd>'+
+             '<dt>Cab ID</dt><dd class="id">&mdash;</dd>';
+    } else {
+      var reason;
+      if(skip[ref]) reason='registration is at &ldquo;'+esc(skip[ref].status)+'&rdquo;'+
+        (skip[ref].poolableWhen?' &mdash; pooled once it reaches '+esc(skip[ref].poolableWhen):'');
+      else if(why[ref]) reason=esc(String(why[ref].reason).replace(/_/g,' '));
+      else reason='waiting for a match on this leg';
+      state='<span class="tag warn dot">not pooled</span>';
+      detail='<dt>Why not</dt><dd>'+reason+'</dd>';
+    }
+
+    h+='<div class="leg" style="margin-top:8px"><div class="lh">'+ic(L[2])+'<b>'+L[1]+'</b>'+state+'</div>'+
+       '<dl class="lv" style="margin:6px 0 0">'+
+         '<dt>Time</dt><dd>'+esc(at||'')+'</dd>'+detail+
+       '</dl></div>';
+  });
+
+  if(!any) h+='<p class="note2">No leg booked yet, so there is nothing to pool.</p>';
+  return h;
+}
+
 function cabForCus(cusId){
   if(!cusId) return null;
   for(var i=0;i<CABS.length;i++){
@@ -8880,10 +8940,12 @@ SCRpool = function(){
     tile('part','clock',nPart,'Partial pools','at least one weekday short')+
     tile('part','usr',  waiting,'Seat-days short','empty seat-days still to fill')+
     tile('repool','rebook',nRe,'Need re-pooling','full but weak, or back from rebooking')+
-    tile('none','warn', unpooled,'Unassigned legs','riders with no pool at all')+
+    tile(null,'warn', unpooled,'Unassigned legs','open Registrations to see who','regs')+
     '</div>';
 
-  h+=unpooledPanel();   /* every registration, listed in the tab itself */
+  /* The registration roster used to sit here. It belongs with the registration it
+     describes, so it now lives in each row's drop-down in the Registrations tab
+     (regPoolBlock). The Pooling tab shows pools and the cabs they are becoming. */
 
   /* ---- filters ---- */
   var areas=[]; POOLS.forEach(function(p){ if(areas.indexOf(p.area)<0) areas.push(p.area); });
@@ -8991,84 +9053,16 @@ function srvProposedCards(){
   return h;
 }
 
-function unpooledPanel(){
-  /* ---------------------------------------------------------------
-     EVERY REGISTRATION, IN THE TAB
 
-     The Pooling tab only ever listed POOLS, so a registration that had not been
-     pooled appeared nowhere: a counter knew about it and the info box summarised
-     it, but there was no way to see who it was. This lists every registered leg
-     with where it stands - in a cab, proposed for one, or not pooled and why.
-  --------------------------------------------------------------- */
-  var plan=(S.srv&&S.srv.plan)||null;
-
-  /* ref -> which proposed cab it sits in */
-  var proposed={};
-  ((plan&&plan.groups)||[]).forEach(function(g,i){
-    (g.members||[]).forEach(function(m){
-      proposed[m.ref+'|'+g.leg]={ n:i+1, time:g.time, seater:g.seater };
-    });
-  });
-  var why={}; ((plan&&plan.excluded)||[]).forEach(function(e){ why[e.ref]=e; });
-  var skip={}; ((plan&&plan.skipped)||[]).forEach(function(e){ skip[e.ref]=e; });
-
-  var rows=[];
-  CUS.forEach(function(c){
-    ['login','logout'].forEach(function(k){
-      if(!(c.legs && c.legs[k])) return;
-      rows.push({ nm:c.nm||c.ref||c.id||'(unnamed)', ref:c.ref||c.id||'', leg:k,
-                  /* the leg's clock is stored as .at; .time only on some build paths */
-                  time:(c.legs[k].at||c.legs[k].time||''), pool:(c.legs[k].pool||''),
-                  area:(c.area||c.home||'') });
-    });
-  });
-  if(!rows.length) return '';
-
-  var inCab=0, prop=0, out=0;
-  rows.forEach(function(r){
-    if(r.pool) inCab++;
-    else if(proposed[r.ref+'|'+r.leg]) prop++;
-    else out++;
-  });
-
-  var h='<div class="sechd">Every registration &mdash; '+rows.length+' booked leg'+
-        (rows.length===1?'':'s')+'</div>'+
-        '<div class="note2" style="margin:-4px 0 8px">'+inCab+' in a cab &middot; '+
-        prop+' proposed &middot; '+out+' not pooled yet</div>'+
-        '<div class="scroll"><table class="t"><thead><tr><th>Rider</th><th>Leg</th><th>Time</th>'+
-        '<th>From</th><th>Where it stands</th></tr></thead><tbody>';
-
-  rows.sort(function(a,b){
-    var ra=a.pool?0:(proposed[a.ref+'|'+a.leg]?1:2);
-    var rb=b.pool?0:(proposed[b.ref+'|'+b.leg]?1:2);
-    return ra-rb || String(a.nm).localeCompare(String(b.nm));
-  });
-
-  rows.forEach(function(r){
-    var state, pr=proposed[r.ref+'|'+r.leg];
-    if(r.pool){
-      state='<span class="chip ok dot">in '+esc(r.pool)+'</span>';
-    } else if(pr){
-      state='<span class="chip dot">proposed cab '+pr.n+'</span>';
-    } else if(skip[r.ref]){
-      state='<span class="tag">registration at &ldquo;'+esc(skip[r.ref].status)+'&rdquo;</span>'+
-            '<i class="note2"> pooled once it reaches '+esc(skip[r.ref].poolableWhen||'')+'</i>';
-    } else if(why[r.ref]){
-      state='<span class="tag red dot">'+esc(String(why[r.ref].reason).replace(/_/g,' '))+'</span>';
-    } else {
-      state='<i class="note2">waiting for a match on this leg</i>';
-    }
-    h+='<tr><td><b>'+esc(r.nm)+'</b><br><i class="note2">'+esc(r.ref)+'</i></td>'+
-       '<td>'+(r.leg==='login'?'Morning':'Evening')+'</td><td>'+esc(r.time)+'</td>'+
-       '<td>'+esc(r.area)+'</td><td>'+state+'</td></tr>';
-  });
-  return h+'</tbody></table></div>';
-}
-
-function tile(k,icon,num,lbl,sub){
-  return '<button class="tl'+(k&&S.poolFill===k?' on':'')+' t-'+icon+'"'+(k?' data-pfill="'+k+'"':'')+'>'+
-    '<span class="tlic">'+ic(icon)+'</span>'+
-    '<span class="tlb"><b>'+num+'</b><span>'+esc(lbl)+'</span><i>'+esc(sub)+'</i></span></button>';
+/* A tile with no filter behind it is a figure, not a control. Rendering it as a
+   <button> regardless is what left two tiles on this row looking clickable and doing
+   nothing. `nav` sends the tile to another tab instead of filtering this one. */
+function tile(k,icon,num,lbl,sub,nav){
+  var body='<span class="tlic">'+ic(icon)+'</span>'+
+    '<span class="tlb"><b>'+num+'</b><span>'+esc(lbl)+'</span><i>'+esc(sub)+'</i></span>';
+  if(nav) return '<button class="tl t-'+icon+'" data-nav="'+esc(nav)+'">'+body+'</button>';
+  if(!k)  return '<div class="tl t-'+icon+'" aria-disabled="true">'+body+'</div>';
+  return '<button class="tl'+(S.poolFill===k?' on':'')+' t-'+icon+'" data-pfill="'+k+'">'+body+'</button>';
 }
 
 /* ------------------------------ one card ------------------------------ */

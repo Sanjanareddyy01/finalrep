@@ -388,35 +388,58 @@ adminWindow.pullSheet(true).then(() => {
     'the proposed cab must show its leg and departure time');
 
   /* ---------------------------------------------------------------
-     EVERY REGISTRATION IS VISIBLE IN THE TAB
-     The Pooling tab used to list only POOLS, so an unpooled registration appeared
-     nowhere and the admin could not tell who was missing or why.
+     WHERE A REGISTRATION STANDS IN POOLING
+     This detail used to be a roster table in the Pooling tab. It belongs with the
+     registration it describes, so it now renders inside that row's drop-down:
+     pooled or not, the pool ID, the cab the pool became, and the reason when not.
   --------------------------------------------------------------- */
+  const savedPOOLS0 = adminWindow.POOLS, savedCABS0 = adminWindow.CABS;
+  adminWindow.POOLS = [{ id:'PL-1', leg:'login', at:'9:00 AM', seater:3,
+                         riders:[{cus:'AAA111'},{cus:'X'},{cus:'Y'}] }];
+  adminWindow.CABS  = [{ id:'CAB-9', pool:'PL-1', status:'open',
+                         pay:[{cus:'AAA111'}] }];
   adminWindow.S.srv = { plan: {
-    groups: [{ routeId:'RT-X', leg:'login', time:'9:00 AM', seater:3, score:81, totalKm:31.2,
-               full:true, members:[{ref:'AAA111'},{ref:'BBB222'},{ref:'CCC333'}], bench:[] }],
+    groups:   [{ leg:'logout', time:'6:30 PM', seater:4, members:[{ref:'BBB222'}] }],
     excluded: [{ ref:'DDD444', reason:'route_mismatch' }],
     skipped:  [{ ref:'EEE555', status:'timings', poolableWhen:'filling or confirmed' }] } };
-  const savedCUS = adminWindow.CUS;
-  adminWindow.CUS = [
-    { id:'AAA111', ref:'AAA111', nm:'Asha',   area:'Uppal',    legs:{ login:{ at:'9:00 AM', pool:'PL-1' } } },
-    { id:'DDD444', ref:'DDD444', nm:'Deepak', area:'Boduppal', legs:{ login:{ time:'9:00 AM', pool:'' } } },
-    { id:'EEE555', ref:'EEE555', nm:'Esha',   area:'Uppal',    legs:{ login:{ time:'9:00 AM', pool:'' } } }
-  ];
-  const roster = adminWindow.unpooledPanel();
-  assert.ok(/Every registration/.test(roster), 'the tab must list every registration, not only pools');
-  ['Asha', 'Deepak', 'Esha'].forEach(function (n) {
-    assert.ok(roster.includes(n), 'the roster must name ' + n);
-  });
-  assert.ok(/in PL-1/.test(roster), 'a seated rider must show the cab they are in');
-  assert.ok(roster.includes('9:00 AM'),
-    'the roster must show each leg\'s departure time - it is stored as .at, not .time');
-  assert.ok(/route mismatch/.test(roster), 'an excluded rider must show the reason, spelled out');
-  assert.ok(/timings/.test(roster), 'a rider the planner never considered must show their registration state');
-  assert.ok(/in a cab/.test(roster) && /not pooled yet/.test(roster),
-    'the roster must summarise how many are seated, proposed and still waiting');
-  console.log('[PASS] 3b. Pooling tab lists every registration with where it stands.');
-  adminWindow.CUS = savedCUS;
+
+  const regOf = (id, login, logout) => ({ id:id, cus:id, nm:id,
+    loginDays: login ? ['Mon'] : [], loginAt: login || '',
+    logoutDays: logout ? ['Mon'] : [], logoutAt: logout || '' });
+
+  /* seated, and the pool has become a cab */
+  const seated = adminWindow.regPoolBlock(regOf('AAA111','9:00 AM',''),
+    { legs:{ login:{ pool:'PL-1' }, logout:null } });
+  assert.ok(/Pooling status/.test(seated), 'the drop-down must carry a pooling section');
+  assert.ok(/PL-1/.test(seated), 'a seated rider must show their pool ID');
+  assert.ok(/CAB-9/.test(seated), 'and the cab that pool became');
+  assert.ok(/pooled/.test(seated), 'and read as pooled');
+
+  /* matched by the planner but not created yet */
+  const matched = adminWindow.regPoolBlock(regOf('BBB222','','6:30 PM'),
+    { legs:{ login:null, logout:{ pool:'' } } });
+  assert.ok(/matched, not created/.test(matched),
+    'a rider the planner matched but whose pool is uncreated must say so');
+
+  /* refused, with the reason spelled out */
+  const refused = adminWindow.regPoolBlock(regOf('DDD444','9:00 AM',''),
+    { legs:{ login:{ pool:'' }, logout:null } });
+  assert.ok(/not pooled/.test(refused) && /route mismatch/.test(refused),
+    'a refused rider must show the reason, readably');
+
+  /* half-registered, with what would unblock them */
+  const waiting = adminWindow.regPoolBlock(regOf('EEE555','9:00 AM',''),
+    { legs:{ login:{ pool:'' }, logout:null } });
+  assert.ok(/timings/.test(waiting) && /filling or confirmed/.test(waiting),
+    'a half-registered rider must show their status and what unblocks them');
+
+  /* only the legs they actually booked */
+  assert.ok(!/Logout/.test(seated), 'a leg the rider did not book must not be listed');
+
+  assert.strictEqual(typeof adminWindow.unpooledPanel, 'undefined',
+    'the old Pooling-tab roster must be gone, not left as dead code');
+  console.log('[PASS] 3b. Registration drop-down shows pool ID, cab ID and pooling status.');
+  adminWindow.POOLS = savedPOOLS0; adminWindow.CABS = savedCABS0;
 
   /* ---------------------------------------------------------------
      THE "WAITING ON THE OTHER LEG" BANNER
