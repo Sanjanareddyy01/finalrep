@@ -417,6 +417,61 @@ adminWindow.pullSheet(true).then(() => {
     'the roster must summarise how many are seated, proposed and still waiting');
   console.log('[PASS] 3b. Pooling tab lists every registration with where it stands.');
   adminWindow.CUS = savedCUS;
+
+  /* ---------------------------------------------------------------
+     THE "WAITING ON THE OTHER LEG" BANNER
+     Regression: CUS builds a leg object for BOTH legs whether or not the rider
+     booked them, so lagging() counted every DROP ONLY rider as stranded half-way
+     through a return trip - the panel claimed six riders were waiting on an
+     evening leg none of them had booked - and the banner then named only the
+     first of them.
+  --------------------------------------------------------------- */
+  const savedCUS2 = adminWindow.CUS;
+  const savedPOOLS = adminWindow.POOLS;
+  adminWindow.POOLS = [];
+  adminWindow.CUS = [
+    /* morning only: a logout object exists but carries no clock and no days */
+    { id:'ONE1', ref:'ONE1', nm:'Asha',  legs:{ login:{ at:'9:00 AM', days:['Mon'], pool:'PL-A' },
+                                                logout:{ at:'', days:[], pool:'' } } },
+    { id:'ONE2', ref:'ONE2', nm:'Bhanu', legs:{ login:{ at:'9:00 AM', days:['Mon'], pool:'PL-A' },
+                                                logout:{ at:'', days:[], pool:'' } } }
+  ];
+  /* lagging() only reaches its one-way guard once the ready pool resolves and reads
+     as full, so stand those two in: the guard is what is under test. */
+  const realPool = adminWindow.pool, realEval = adminWindow.evalPool;
+  adminWindow.pool = function (id) { return id ? { id: id } : null; };
+  adminWindow.evalPool = function () { return { grid: { full: true } }; };
+
+  const lagOneWay = adminWindow.lagging();
+  assert.strictEqual(lagOneWay.length, 0,
+    'a one-way rider must never be reported as waiting on a leg they did not book');
+
+  /* the same two riders, now genuinely booked on both legs, must still be caught */
+  adminWindow.CUS = [
+    { id:'TWO1', ref:'TWO1', nm:'Asha',  legs:{ login:{ at:'9:00 AM', days:['Mon'], pool:'PL-A' },
+                                                logout:{ at:'6:30 PM', days:['Mon'], pool:'' } } },
+    { id:'TWO2', ref:'TWO2', nm:'Bhanu', legs:{ login:{ at:'9:00 AM', days:['Mon'], pool:'PL-A' },
+                                                logout:{ at:'6:30 PM', days:['Mon'], pool:'' } } }
+  ];
+  adminWindow.evalPool = function (p) { return { grid: { full: p && p.id === 'PL-A' } }; };
+  const lagReal = adminWindow.lagging();
+  assert.strictEqual(lagReal.length, 2,
+    'a rider who booked both legs and is seated on only one IS waiting, and must be counted');
+  adminWindow.pool = realPool; adminWindow.evalPool = realEval;
+
+  assert.ok(typeof adminWindow.legBooked === 'function', 'legBooked must exist');
+  assert.ok(adminWindow.legBooked({ at:'9:00 AM', days:['Mon'] }), 'a booked leg reads as booked');
+  assert.ok(!adminWindow.legBooked({ at:'', days:[] }), 'an empty leg object is not a booking');
+  assert.ok(!adminWindow.legBooked(null), 'a missing leg is not a booking');
+
+  /* and when riders really are lagging, the banner names them all */
+  const names = adminWindow.lagNames(lagReal);
+  assert.ok(/Asha/.test(names) && /Bhanu/.test(names),
+    'the banner must name every rider it counts, not only the first');
+  console.log('[PASS] 3c. One-way riders are not reported as waiting, and the banner names everyone.');
+  adminWindow.CUS = savedCUS2;
+  adminWindow.POOLS = savedPOOLS;
+
   adminWindow.S.srv = null;
   console.log('[PASS] 3b. Pooling Centre shows poolPlan groups with Create pool, and reasons riders were left out.');
 

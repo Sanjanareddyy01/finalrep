@@ -3324,12 +3324,34 @@ function draggers(p){
 }
 
 /* ---- D19: a rider whose other leg is lagging ---- */
+/* A leg object exists on every rider whether or not they booked that leg - the
+   builder fills in both and leaves the clock empty - so "is there a leg object"
+   is not the same question as "did they book it". Everything that reasons about
+   the other leg has to ask this instead, or a DROP ONLY rider looks like someone
+   stranded half-way through a return trip. */
+function legBooked(L){
+  return !!(L && (String(L.at||L.time||'').trim() || (L.days && L.days.length)));
+}
+
+/* The banner used to count N riders and then name only the first, so six people
+   were reported and one was shown. */
+function lagNames(lag){
+  var names=lag.map(function(x){
+    var c=(typeof cus==='function')?cus(x.cus):null;
+    return esc((c&&c.nm)?c.nm:x.cus);
+  });
+  if(names.length<=6) return names.join(', ');
+  return names.slice(0,6).join(', ')+' and '+(names.length-6)+' more';
+}
+
 function lagging(){
   var out=[];
   CUS.forEach(function(c){
     ['login','logout'].forEach(function(k){
       var mine=c.legs[k], other=c.legs[k==='login'?'logout':'login'];
       if(!mine||!other) return;
+      /* A one-way rider is not waiting on a leg they never booked. */
+      if(!legBooked(mine) || !legBooked(other)) return;
       if(!mine.pool) return;
       var mp=pool(mine.pool); if(!mp) return;
       var ready=evalPool(mp).grid.full;
@@ -4296,6 +4318,7 @@ function SCRpool(){
       '<div style="display:flex;gap:11px;align-items:flex-start;flex-wrap:wrap">'+
       '<div style="min-width:0;flex:1"><b style="font-family:var(--d);font-size:14px;color:var(--violet)">'+
       lag.length+' rider'+(lag.length>1?'s are':' is')+' ready on one leg and waiting on the other</b>'+
+      '<p>'+lagNames(lag)+'</p>'+
       '<p style="font-size:12.5px;color:var(--ink-2);margin-top:4px">They have nothing to do until we ask them. '+
       'Offer the three choices rather than leaving them to wait.</p></div>'+
       '<button class="bt pri" data-offer="'+esc(lag[0].cus+'|'+lag[0].lag)+'">Offer the choices</button></div></div>';
@@ -8809,7 +8832,9 @@ SCRpool = function(){
   if(lag.length){
     h+='<div class="banner violet"><span class="bic">'+ic('rebook')+'</span>'+
       '<div><b>'+lag.length+' rider'+(lag.length>1?'s are':' is')+
-      ' ready on one leg and waiting on the other</b><p>They have nothing to do until we ask them. '+
+      ' ready on one leg and waiting on the other</b>'+
+      '<p>'+lagNames(lag)+'</p>'+
+      '<p>They have nothing to do until we ask them. '+
       'Offer the three choices rather than leaving them to wait.</p></div>'+
       '<button class="bt pri" data-offer="'+esc(lag[0].cus+'|'+lag[0].lag)+'">Offer the choices</button></div>';
   }
