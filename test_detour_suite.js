@@ -1106,6 +1106,88 @@ ok('and the reason given is allocation, not status',
      String(row['Venue'] === undefined ? '' : row['Venue']) === '');
 })();
 
+/* ---------------------------------------------------------------
+   ALLOTMENT: OUR CREW, AND AN INDEPENDENT WHO BRINGS HIS OWN CAR
+   saveAllotment_ only ever looked for the vehicle in the Vehicles tab, so a driver
+   who brings his own car could not be allotted at all. An independent is now a row
+   in the Drivers tab that carries its own VehiclePlate and Seats.
+--------------------------------------------------------------- */
+(function allotment() {
+  const A = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(A.ensure);
+  A.ensure('Drivers'); A.ensure('Vehicles');
+
+  const sh = A.sb.SpreadsheetApp.getActiveSpreadsheet();
+  const dsh = sh.getSheetByName('Drivers');
+  dsh.getRange(1, 1, 1, 5).setValues([['DriverName','DriverPhone','Active','VehiclePlate','Seats']]);
+  dsh.appendRow(['Ravi', '9385697567', 'Yes', '', '']);              /* one of ours */
+  dsh.appendRow(['Mahesh', '9000000001', 'Yes', 'TS07X1111', 4]);    /* independent */
+
+  const vsh = sh.getSheetByName('Vehicles');
+  vsh.getRange(1, 1, 1, 4).setValues([['VehiclePlate','Seats','Active','CabType']]);
+  vsh.appendRow(['TS23G2341', 3, 'Yes', '3-seater Hatch']);
+
+  A.seed('Leads', ['AL1','AL2','AL3'].map(ref => ({
+    Ref: ref, Name: ref, Status: 'verified', Seater: 3, WhatsApp: '9876500000'
+  })));
+  A.seed('Payments', ['AL1','AL2','AL3'].map(ref => ({
+    Ref: ref, Name: ref, Amount: 1300, UTR: '1234'+ref, Submitted: '2026-12-17',
+    Verified: '2026-12-17', 'Verified by': 'Admin' })));
+  A.seed('Cabs', [{
+    CabID: 'CAB-AL1', PoolID: 'PL-AL1', Leg: 'login', Seater: 3, Time: '9:00 AM',
+    Status: 'handed',
+    RidersJSON: JSON.stringify(['AL1','AL2','AL3'].map((r,i) => ({ cus:r, seat:'Seat '+(i+1), st:'verified' })))
+  }]);
+
+  /* our driver paired with one of our vehicles */
+  const ours = A.get('saveAllotment', {
+    cabId:'CAB-AL1', driverName:'Ravi', vehiclePlate:'TS23G2341',
+    startDate:'2026-12-22', endDate:'2027-01-22'
+  });
+  ok('allot: our driver with one of our vehicles is saved',
+     !!(ours && ours.ok !== false), { error: ours && ours.error });
+
+  const sched = A.rows('ScheduledCabs');
+  ok('allot: and it lands in ScheduledCabs', sched.length === 1, { rows: sched.length });
+  ok('allot: with the driver and plate that were chosen',
+     sched.length === 1 && String(sched[0]['DriverName']) === 'Ravi' &&
+     String(sched[0]['VehiclePlate']) === 'TS23G2341', { row: sched[0] });
+
+  /* an independent brings his own car, which is NOT in the Vehicles tab */
+  A.seed('Cabs', [{
+    CabID: 'CAB-AL2', PoolID: 'PL-AL2', Leg: 'logout', Seater: 3, Time: '6:00 PM',
+    Status: 'handed',
+    RidersJSON: JSON.stringify(['AL1','AL2','AL3'].map((r,i) => ({ cus:r, seat:'Seat '+(i+1), st:'verified' })))
+  }]);
+  const indep = A.get('saveAllotment', {
+    cabId:'CAB-AL2', driverName:'Mahesh', vehiclePlate:'TS07X1111',
+    startDate:'2026-12-22', endDate:'2027-01-22'
+  });
+  ok('allot: an independent is saved with his own vehicle, absent from the Vehicles tab',
+     !!(indep && indep.ok !== false), { error: indep && indep.error });
+
+  /* he cannot be given a different car */
+  A.seed('Cabs', [{
+    CabID: 'CAB-AL3', PoolID: 'PL-AL3', Leg: 'login', Seater: 3, Time: '9:00 AM',
+    Status: 'handed',
+    RidersJSON: JSON.stringify(['AL1','AL2','AL3'].map((r,i) => ({ cus:r, seat:'Seat '+(i+1), st:'verified' })))
+  }]);
+  const wrongCar = A.get('saveAllotment', {
+    cabId:'CAB-AL3', driverName:'Mahesh', vehiclePlate:'TS23G2341',
+    startDate:'2026-12-22', endDate:'2027-01-22'
+  });
+  ok('allot: an independent cannot be allotted a vehicle that is not his',
+     !!(wrongCar && wrongCar.ok === false && /his own vehicle/.test(String(wrongCar.error||''))),
+     { answer: wrongCar });
+
+  /* a cab with no CabID cannot be allotted, and says so rather than matching a blank */
+  const noId = A.get('saveAllotment', {
+    cabId:'', driverName:'Ravi', vehiclePlate:'TS23G2341',
+    startDate:'2026-12-22', endDate:'2027-01-22'
+  });
+  ok('allot: a blank cab id is refused outright', !!(noId && noId.ok === false), { answer: noId });
+})();
+
 console.log('\n=============================================');
 console.log('DETOUR SUITE: ' + pass + ' / ' + (pass + fail) + ' PASSED');
 console.log('=============================================');

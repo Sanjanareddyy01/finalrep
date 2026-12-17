@@ -1276,8 +1276,14 @@ function dismissCab_(p) {
  *  told exactly what is missing and nothing is written anywhere.
  * ========================================================================= */
 
+/* An INDEPENDENT is a driver who brings his own car. Rather than a new tab, he is a
+   row in your existing Drivers tab that also carries a VehiclePlate and Seats. A
+   driver with no plate is one of yours and is paired with a vehicle from Vehicles;
+   a driver with a plate brings that vehicle with him and is never paired with one of
+   yours. Both columns stay optional, so a Drivers tab without them works as before. */
 var FLEET_TABS_ = {
-  Drivers:  { required: ['DriverName'],   optional: ['DriverPhone', 'Active'] },
+  Drivers:  { required: ['DriverName'],
+              optional: ['DriverPhone', 'Active', 'VehiclePlate', 'Seats', 'CabType'] },
   Vehicles: { required: ['VehiclePlate', 'Seats'], optional: ['Active', 'CabType'] }
 };
 
@@ -1484,37 +1490,63 @@ function saveAllotment_(p) {
       return { ok: false, error: 'Driver "' + driverName + '" is marked not active in your Drivers tab. Nothing was saved.' };
     }
 
-    /* ---- 4. The vehicle must be one of the owner's own, active, and big enough ---- */
-    var vehTab = readFleetTab_('Vehicles');
-    if (!vehTab.ok) return { ok: false, error: vehTab.error };
-    var vehHead = vehTab.head;
-    var vehMatches = vehTab.rows.filter(function (r) {
-      return String(fleetVal_(r, vehHead, 'VehiclePlate') || '').replace(/\s/g, '').toUpperCase() ===
-             vehiclePlate.replace(/\s/g, '').toUpperCase();
-    });
-    if (!vehMatches.length) {
-      return { ok: false, error: 'Vehicle "' + vehiclePlate + '" is not in your Vehicles tab. Nothing was saved.' };
-    }
-    if (vehMatches.length > 1) {
-      return { ok: false, error: 'Your Vehicles tab lists the plate "' + vehiclePlate +
-        '" more than once. Remove the duplicate. Nothing was saved.' };
-    }
-    var veh = vehMatches[0];
-    if (!isActiveFlag_(fleetVal_(veh, vehHead, 'Active'))) {
-      return { ok: false, error: 'Vehicle "' + vehiclePlate + '" is marked not active in your Vehicles tab. Nothing was saved.' };
-    }
-    var seats = Number(fleetVal_(veh, vehHead, 'Seats'));
-    if (!(seats > 0)) {
-      return { ok: false, error: 'Vehicle "' + vehiclePlate +
-        '" has no usable Seats value in your Vehicles tab. Nothing was saved.' };
-    }
-    if (seater > 0 && seats < seater) {
-      return { ok: false, error: 'Vehicle "' + vehiclePlate + '" seats ' + seats +
-        ', but cab ' + cabId + ' is a ' + seater + ' seater. Nothing was saved.' };
-    }
+    /* ---- 4. The vehicle: his own if he is an independent, otherwise one of yours ---- */
+    var sameP_ = function (a, b) {
+      return String(a).replace(/\s/g, '').toUpperCase() === String(b).replace(/\s/g, '').toUpperCase();
+    };
+    var ownPlate = String(fleetVal_(drv, drvHead, 'VehiclePlate') || '').trim();
+    var seats, cabType;
 
-    /* CabType is taken from your own Vehicles tab only. It is never guessed. */
-    var cabType = String(fleetVal_(veh, vehHead, 'CabType') || '').trim();
+    if (ownPlate) {
+      /* An independent brings his own car, so it is not in the Vehicles tab and must
+         not be looked for there. It still has to be the car he actually brings, and
+         big enough for the cab. */
+      if (!sameP_(ownPlate, vehiclePlate)) {
+        return { ok: false, error: 'Driver "' + driverName + '" brings his own vehicle (' + ownPlate +
+          '), so he cannot be allotted "' + vehiclePlate + '". Nothing was saved.' };
+      }
+      vehiclePlate = ownPlate;
+      seats = Number(fleetVal_(drv, drvHead, 'Seats'));
+      if (!(seats > 0)) {
+        return { ok: false, error: 'Driver "' + driverName + '" has a VehiclePlate but no usable Seats ' +
+          'value in your Drivers tab, so his car cannot be sized. Nothing was saved.' };
+      }
+      if (seater > 0 && seats < seater) {
+        return { ok: false, error: 'Driver "' + driverName + '" brings a ' + seats + ' seater, but cab ' +
+          cabId + ' is a ' + seater + ' seater. Nothing was saved.' };
+      }
+      cabType = String(fleetVal_(drv, drvHead, 'CabType') || '').trim();
+
+    } else {
+      var vehTab = readFleetTab_('Vehicles');
+      if (!vehTab.ok) return { ok: false, error: vehTab.error };
+      var vehHead = vehTab.head;
+      var vehMatches = vehTab.rows.filter(function (r) {
+        return sameP_(fleetVal_(r, vehHead, 'VehiclePlate') || '', vehiclePlate);
+      });
+      if (!vehMatches.length) {
+        return { ok: false, error: 'Vehicle "' + vehiclePlate + '" is not in your Vehicles tab. Nothing was saved.' };
+      }
+      if (vehMatches.length > 1) {
+        return { ok: false, error: 'Your Vehicles tab lists the plate "' + vehiclePlate +
+          '" more than once. Remove the duplicate. Nothing was saved.' };
+      }
+      var veh = vehMatches[0];
+      if (!isActiveFlag_(fleetVal_(veh, vehHead, 'Active'))) {
+        return { ok: false, error: 'Vehicle "' + vehiclePlate + '" is marked not active in your Vehicles tab. Nothing was saved.' };
+      }
+      seats = Number(fleetVal_(veh, vehHead, 'Seats'));
+      if (!(seats > 0)) {
+        return { ok: false, error: 'Vehicle "' + vehiclePlate +
+          '" has no usable Seats value in your Vehicles tab. Nothing was saved.' };
+      }
+      if (seater > 0 && seats < seater) {
+        return { ok: false, error: 'Vehicle "' + vehiclePlate + '" seats ' + seats +
+          ', but cab ' + cabId + ' is a ' + seater + ' seater. Nothing was saved.' };
+      }
+      /* CabType is taken from your own Vehicles tab only. It is never guessed. */
+      cabType = String(fleetVal_(veh, vehHead, 'CabType') || '').trim();
+    }
 
     /* ---- 5. No double-booking of the same driver or vehicle ---- */
     var startDate = String(p.startDate || p.start || '').trim();
@@ -1564,7 +1596,9 @@ function saveAllotment_(p) {
       'Route': cab['Route'] || '',
       'DriverName': String(fleetVal_(drv, drvHead, 'DriverName') || '').trim(),
       'DriverPhone': drvSheetPhone === undefined ? '' : String(drvSheetPhone),
-      'VehiclePlate': String(fleetVal_(veh, vehHead, 'VehiclePlate') || '').trim(),
+      /* vehiclePlate already holds the right plate for both paths: one of yours, or
+         the independent's own car, which has no row in the Vehicles tab to read. */
+      'VehiclePlate': vehiclePlate,
       'CabType': cabType,
       'OTPMorning': p.otpMorning || p.otpMorn || '',
       'OTPEvening': p.otpEvening || p.otpEve || '',

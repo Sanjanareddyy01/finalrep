@@ -4946,7 +4946,8 @@ function cabCard(c){
     '<button class="bt sm" style="border-color:var(--warn);color:var(--warn)" data-unhand="'+c.id+'">'+
       ic('rebook')+'Dismiss cab and return riders to pooling</button>'+
     '<span class="sp"></span>'+
-    (ok ? '<button class="bt pri" data-allot="'+c.id+'">Send for allotment</button>'
+    (ok ? '<button class="bt pri" data-allot="'+c.id+'|'+(c.leg||'')+'|'+
+            (((c.pay||[])[0]||{}).cus||'')+'">Send for allotment</button>'
         : '<button class="bt" disabled title="Every rider has to be verified first">Send for allotment</button>')+
     '</div></div>';
   return h;
@@ -8526,7 +8527,12 @@ document.addEventListener('click',function(ev){
   }
   if(d.sent){ say('WhatsApp opened with the message filled in. You press send.'); paint(); return; }
   if(d.allot){
-    var ac = cab(d.allot);
+    /* Keyed on the cab id alone this looked up cab(''), which returns whichever cab
+       comes first - so pressing Send on the evening cab tested the MORNING cab's
+       payments and refused. Resolve by the rider and leg the button names, the same
+       way the payment controls do. */
+    var aq = String(d.allot).split('|');
+    var ac = payCabOf(aq[0], aq[2] || '', aq[1] || '');
     if(ac && allPaid(ac)){
       if(typeof SCHED !== 'undefined'){
         var exSched = SCHED.find(function(s){ return s.cab === ac.id; });
@@ -8545,11 +8551,25 @@ document.addEventListener('click',function(ev){
       }
       S.nav = 'allot';
       S.allotStep = 'crew';
-      say('<b>' + ac.id + ' sent for allotment.</b> All riders paid and verified. Now assign crew, OTP codes, and start date.');
+      S.allotCab = ac.id || '';
+      /* saveAllotment matches the cab by CabID on the sheet. A row written before the
+         header fix carries none, so the allotment could never be saved - better to say
+         that now than after the crew has been chosen. */
+      if(!ac.id){
+        say('<b>This cab has no Cab ID on the sheet, so an allotment cannot be saved against it.</b> '+
+            'Run <span class="mono">repairBlankCabIds()</span> once in Apps Script, pull the sheet, '+
+            'then send it for allotment again.');
+      } else {
+        say('<b>' + ac.id + ' sent for allotment.</b> All riders paid and verified. Now assign crew, OTP codes, and start date.');
+      }
       paint();
       return;
     } else {
-      say('Every rider in ' + d.allot + ' must be paid and verified before sending for allotment.');
+      say(ac
+        ? 'Every rider in ' + (ac.id || 'this cab') + ' must be paid and verified before allotment. Waiting on: ' +
+          ((ac.pay||[]).filter(function(x){ return String(x.st)!=='verified'; })
+            .map(function(x){ var cu=cus(x.cus); return esc(cu?cu.nm:x.cus); }).join(', ') || 'unknown')
+        : 'That cab could not be found. Pull the sheet and try again.');
       paint();
       return;
     }
@@ -14955,8 +14975,33 @@ function syncLiveSheetData(){
         since: '',
         ver: {},
         note: isOn ? 'From your Drivers tab' : 'Marked not active in your Drivers tab',
-        src: 'register'
+        src: 'register',
+        ownPlate: String(r['VehiclePlate'] || '').trim(),
+        ownSeats: Number(r['Seats']) || 0,
+        ownType: String(r['CabType'] || '').trim()
       });
+
+      /* A driver who carries his own plate is an independent: he brings that vehicle
+         and is never paired with one of yours. PAIRS was declared and then never
+         filled, so the "driver with his own cab" option had nothing to list. */
+      var plate = String(r['VehiclePlate'] || '').trim();
+      if(plate){
+        var pseats = Number(r['Seats']) || 0;
+        PAIRS.push({
+          id: nm + ' / ' + plate,
+          nm: nm,
+          ph: r['DriverPhone'] === undefined ? '' : String(r['DriverPhone']),
+          plate: plate,
+          seats: pseats,
+          veh: String(r['CabType'] || '').trim(),
+          ok: isOn && pseats > 0,
+          cond: !isOn ? 'Marked not active in your Drivers tab'
+                      : (pseats > 0 ? 'Independent, brings his own vehicle'
+                                    : 'No Seats value for his vehicle'),
+          trips: 0,
+          src: 'register'
+        });
+      }
     });
   }
 
