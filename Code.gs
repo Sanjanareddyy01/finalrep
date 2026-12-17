@@ -31,7 +31,7 @@
 /* Bump this string whenever this file is pasted into Apps Script. ?fn=version reports it,
    so the deployed build can be compared against the folder at a glance instead of being
    guessed at. */
-var BUILD = '2026-12-15.detour-bench-gate';
+var BUILD = '2026-12-17.per-leg-pooling';
 
 var TABS = {
   Leads: ['Ref','Name','WhatsApp','Home','Home pin','Home (Google Maps)','Office','Office pin','Office (Google Maps)',
@@ -485,7 +485,16 @@ function handleDispatch_(p, fn) {
         createRoute:       (typeof createRoute_       === 'function'),
         detourEngine:      (typeof seatCostOf_       === 'function'),
         approvePool:       (typeof approvePool_       === 'function'),
-        referralLinking:   (typeof referrerOf_        === 'function')
+        referralLinking:   (typeof referrerOf_        === 'function'),
+        /* The flags that actually tell you whether the fixes of the last few days are
+           live. BUILD is a hand-edited string and stayed stale through several real
+           deploys, which made the panel report an old build while running new code -
+           so each of these probes for the function that carries the fix. */
+        perLegPooling:     (typeof wantsLeg_          === 'function'),
+        derivedReturnLeg:  (typeof reverseRoute_      === 'function'),
+        geometryMatching:  (typeof routeReachable_    === 'function'),
+        oneWayTimes:       (typeof normRide_          === 'function'),
+        repairOneWayTimes: (typeof repairOneWayTimes  === 'function')
       }
     });
   }
