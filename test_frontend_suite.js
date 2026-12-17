@@ -394,8 +394,12 @@ adminWindow.pullSheet(true).then(() => {
      pooled or not, the pool ID, the cab the pool became, and the reason when not.
   --------------------------------------------------------------- */
   const savedPOOLS0 = adminWindow.POOLS, savedCABS0 = adminWindow.CABS;
+  /* POOLS names riders as plain refs on the live build and as objects elsewhere, so
+     the lookup must cope with both. */
   adminWindow.POOLS = [{ id:'PL-1', leg:'login', at:'9:00 AM', seater:3,
-                         riders:[{cus:'AAA111'},{cus:'X'},{cus:'Y'}] }];
+                         riders:['AAA111','X','Y'] },
+                       { id:'PL-2', leg:'logout', at:'6:30 PM', seater:4,
+                         riders:[{cus:'CCC333'}] }];
   adminWindow.CABS  = [{ id:'CAB-9', pool:'PL-1', status:'open',
                          pay:[{cus:'AAA111'}] }];
   adminWindow.S.srv = { plan: {
@@ -435,6 +439,18 @@ adminWindow.pullSheet(true).then(() => {
 
   /* only the legs they actually booked */
   assert.ok(!/Logout/.test(seated), 'a leg the rider did not book must not be listed');
+
+  /* the object shape must resolve too */
+  const objShape = adminWindow.regPoolBlock(regOf('CCC333','','6:30 PM'),
+    { legs:{ login:null, logout:{ pool:'' } } });
+  assert.ok(/PL-2/.test(objShape),
+    'a pool naming its riders as objects must resolve the same as one naming plain refs');
+
+  /* and the stale legs[].pool back-link must not be what decides it */
+  const noBacklink = adminWindow.regPoolBlock(regOf('AAA111','9:00 AM',''),
+    { legs:{ login:{ pool:'' }, logout:null } });
+  assert.ok(/PL-1/.test(noBacklink),
+    'a seated rider must be found via POOLS even when legs[].pool is empty');
 
   assert.strictEqual(typeof adminWindow.unpooledPanel, 'undefined',
     'the old Pooling-tab roster must be gone, not left as dead code');

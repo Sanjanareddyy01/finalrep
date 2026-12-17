@@ -6946,6 +6946,26 @@ function opsNumber(){
    pool they are in, the cab that pool became once it is handed over, and - when they
    are not pooled - the reason the planner gave, rather than nothing at all.
 --------------------------------------------------------------- */
+/* The customer objects carry a legs[].pool back-link that is not actually filled in
+   on this build - every rider reads "no pool" even when POOLS plainly names them. So
+   look the rider up in POOLS, which is the authoritative list, and accept either a
+   plain ref or a rider object, because both shapes occur. */
+function poolForRider(ref, leg){
+  if(!ref || typeof POOLS==='undefined') return null;
+  var want=String(ref);
+  for(var i=0;i<POOLS.length;i++){
+    var p=POOLS[i];
+    if(leg && String(p.leg||'').toLowerCase()!==leg) continue;
+    var rs=p.riders||[];
+    for(var j=0;j<rs.length;j++){
+      var r=rs[j];
+      var id=(r && typeof r==='object') ? (r.cus||r.ref||'') : r;
+      if(String(id)===want) return p;
+    }
+  }
+  return null;
+}
+
 function regPoolBlock(r, c){
   var legs=[['login','Morning','sun'],['logout','Logout','moon']];
   var plan=(S.srv&&S.srv.plan)||null;
@@ -6967,9 +6987,8 @@ function regPoolBlock(r, c){
     if(!booked) return;
     any=true;
     var at = (k==='login') ? r.loginAt : r.logoutAt;
-    var leg = c && c.legs ? c.legs[k] : null;
-    var pid = leg && leg.pool ? leg.pool : '';
-    var p   = pid && typeof pool==='function' ? pool(pid) : null;
+    var p   = poolForRider(ref, k);
+    var pid = p ? p.id : '';
     var cab = pid && typeof cabOfPool==='function' ? cabOfPool(pid) : null;
     if(!cab && typeof cabForCus==='function') cab=cabForCus(ref);
 
