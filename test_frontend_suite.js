@@ -668,13 +668,19 @@ adminWindow.pullSheet(true).then(() => {
 
   /* Every mutating allotment action must be handled exactly once. A second copy
      in the same listener is dead code and silently diverges from the live one. */
-  ['d.setdate', 'd.setboth', 'd.setpair', 'd.makeotp', 'd.clearcrew', 'd.undate', 'd.pass']
+  ['d.setdate', 'd.setboth', 'd.setpair', 'd.clearcrew', 'd.undate', 'd.pass']
     .forEach(function (h) {
       const n = adminSrc.split('if(' + h + ')').length - 1;
       assert.strictEqual(n, 1,
         h + ' must be handled exactly once, found ' + n +
         ' - a duplicate inside the same listener is unreachable');
     });
+  /* Making and regenerating codes share one handler, because they differ only in
+     whether the generation is bumped. It must still appear exactly once. */
+  assert.strictEqual(adminSrc.split('if(d.makeotp || d.regen)').length - 1, 1,
+    'make/regenerate codes must be handled exactly once');
+  assert.strictEqual(adminSrc.split('if(d.makeotp)').length - 1, 0,
+    'no stray second handler for making codes');
 
   /* The live Confirm path must create the allotment row rather than bail out. */
   const confirmBlock = adminSrc.slice(
@@ -737,11 +743,22 @@ adminWindow.pullSheet(true).then(() => {
       assert.strictEqual(m.getDay(), 1, 'a cab week must start on a Monday');
     });
 
+    /* Codes are stored now, so the fixture carries a real set in the two cells,
+       exactly as the sheet holds it. */
+    const DAYSET = ['Mon','Tue','Wed','Thu','Fri'];
+    function set(seed){
+      const codes = {};
+      refs.forEach((r, ri) => { codes[r] = {};
+        DAYSET.forEach((d, di) => { codes[r][d] = String(1000 + seed + ri*100 + di*10); }); });
+      return JSON.stringify({ v:1, week:'2026-12-21', codes:codes });
+    }
+    const PICKSET = set(0), DROPSET = set(5000);
+
     function load(startD, endD, events){
       adminWindow.LIVE = { url:'https://example.test/exec', on:true, data:{ ok:true,
         scheduledCabs:[{ CabID:CAB, DriverName:'Ravi', DriverPhone:'9385697567',
           VehiclePlate:'TS03P4145', CabType:'6-seater MPV',
-          OTPMorning:'', OTPEvening:'', StartDate:iso(startD), EndDate:iso(endD) }],
+          OTPMorning:PICKSET, OTPEvening:DROPSET, StartDate:iso(startD), EndDate:iso(endD) }],
         rideEvents: events || [] } };
       adminWindow.syncLiveSheetData();
       return adminWindow.TRIPS.filter(t => t.cab === CAB)[0] || null;
@@ -785,30 +802,37 @@ adminWindow.pullSheet(true).then(() => {
         'a cab nobody has boarded is scheduled, not running');
     }
 
-    /* D. the codes are this day's, not a fixed Friday's. */
+    /* D. the codes come out of the stored set, for today, for this rider. */
     if(isWeekday){
       const key = adminWindow.dayKeyOf(adminWindow.isoToday());
-      const want = adminWindow.otp(CAB, 'SURE2147', key, 'in', adminWindow.otpVer(CAB));
+      const stored = JSON.parse(PICKSET).codes['SURE2147'][key];
       const got = adminWindow.todayCodes(live, 'SURE2147');
-      assert.strictEqual(got.in, want, 'the pickup code must be derived for today');
-      assert.ok(/^\d{4}$/.test(got.in) && /^\d{4}$/.test(got.off),
-        'both codes must be four digits');
+      assert.strictEqual(got.in, stored,
+        'the pickup code must be the one stored on the sheet for today');
+      assert.strictEqual(got.off, JSON.parse(DROPSET).codes['SURE2147'][key],
+        'the drop code must be the stored drop code for today');
       assert.notStrictEqual(got.in, got.off, 'pickup and drop codes must differ');
-      if(key !== 'Fri'){
-        const friday = adminWindow.otp(CAB, 'SURE2147', 'Fri', 'in', adminWindow.otpVer(CAB));
-        assert.notStrictEqual(got.in, friday,
-          'the code must not be pinned to Friday - that is the bug this test guards');
-      }
+      /* each rider has their own */
+      assert.notStrictEqual(adminWindow.todayCodes(live, 'HSYM5632').in, got.in,
+        'two riders on one cab must not share a code');
     }
 
-    /* D2. Day-independent: a trip carrying a day must use that day's codes.
-          Today may itself be a Friday, which would hide the DAYS[4] bug. */
+    /* D2. Day-independent: a trip carrying a day must use that day's stored codes.
+          Today may itself be a Friday, which would hide a day-pinning bug. */
     const wed = adminWindow.todayCodes({ cab:CAB, dayKey:'Wed' }, 'SURE2147');
     const fri = adminWindow.todayCodes({ cab:CAB, dayKey:'Fri' }, 'SURE2147');
-    assert.strictEqual(wed.in, adminWindow.otp(CAB, 'SURE2147', 'Wed', 'in', adminWindow.otpVer(CAB)),
-      'a Wednesday trip must show Wednesday codes');
+    assert.strictEqual(wed.in, JSON.parse(PICKSET).codes['SURE2147']['Wed'],
+      'a Wednesday trip must show the stored Wednesday code');
     assert.notStrictEqual(wed.in, fri.in,
-      'the codes must change with the day, not stay pinned to Friday');
+      'the code must change with the day, not stay pinned to one');
+
+    /* D3. Nothing is derived: with no set stored, there is no code to show. */
+    const bare = adminWindow.sched(CAB);
+    const keepM = bare.otpMorning, keepE = bare.otpEvening;
+    bare.otpMorning = ''; bare.otpEvening = '';
+    assert.strictEqual(adminWindow.todayCodes({ cab:CAB, dayKey:'Wed' }, 'SURE2147').in, '',
+      'with nothing stored the panel must show no code rather than invent one');
+    bare.otpMorning = keepM; bare.otpEvening = keepE;
 
     /* E. a rider pressing "I am in the cab" moves the trip, and only today's
           event counts: yesterday's check-in must not read as aboard. */

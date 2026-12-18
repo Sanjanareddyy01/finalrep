@@ -1113,6 +1113,92 @@ ok('and the reason given is allocation, not status',
    in the Drivers tab that carries its own VehiclePlate and Seats.
 --------------------------------------------------------------- */
 /* ---------------------------------------------------------------
+   RIDE CODES ARE STORED, NOT DERIVED
+   The codes used to be a hash of the cab id, the rider's reference and the
+   weekday, computed afresh on every page load and never written down. They
+   now live in the cab's ScheduledCabs row: OTPMorning is the pickup set,
+   OTPEvening the drop set. A rider is told their own code for today, and
+   nobody else's.
+--------------------------------------------------------------- */
+(function storedCodes() {
+  const A = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(A.ensure);
+
+  const refs = ['SURE2147','HSYM5632','PALL1518'];
+  const DAYS = ['Mon','Tue','Wed','Thu','Fri'];
+  const mkSet = (seed) => {
+    const codes = {};
+    refs.forEach((r, ri) => { codes[r] = {};
+      DAYS.forEach((d, di) => { codes[r][d] = String(1000 + seed + ri*100 + di*10); }); });
+    return JSON.stringify({ v:1, week:'2026-12-21', codes:codes });
+  };
+  const PICK = mkSet(0), DROP = mkSet(4000);
+
+  A.seed('Leads', refs.map(r => ({ Ref:r, Name:r, Status:'verified', Seater:3, WhatsApp:'9876500000' })));
+  A.seed('Cabs', [{
+    CabID:'CAB-SC1', PoolID:'PL-SC1', Leg:'logout', Seater:3, Time:'6:00 PM', Status:'handed',
+    RidersJSON: JSON.stringify(refs.map((r,i) => ({ cus:r, seat:'Seat '+(i+1), st:'verified' })))
+  }]);
+  A.seed('ScheduledCabs', [{
+    CabID:'CAB-SC1', PoolID:'PL-SC1', Leg:'logout', DriverName:'Ravi', DriverPhone:'9385697567',
+    VehiclePlate:'TS23G2341', CabType:'3-seater Hatch',
+    OTPMorning:PICK, OTPEvening:DROP, StartDate:'2026-12-21', EndDate:'2026-12-25'
+  }]);
+
+  /* a rider gets their own code, for today, and nothing else */
+  const today = A.sb.Ops ? null : null;
+  const st = A.get('riderStatus', { ref:'SURE2147', phone:'9876500000' });
+  ok('stored codes: riderStatus answers the rider', !!(st && st.ok !== false), { error: st && st.error });
+  const al = st && st.cabs && st.cabs[0] && st.cabs[0].allotment;
+  ok('stored codes: the rider gets an allotment', !!al);
+  if (al) {
+    const day = al.otpDay;
+    if (day) {
+      ok('stored codes: pickup is this rider\u2019s stored code for today',
+         al.otpMorning === JSON.parse(PICK).codes['SURE2147'][day],
+         { got: al.otpMorning, day: day });
+      ok('stored codes: drop is this rider\u2019s stored drop code',
+         al.otpEvening === JSON.parse(DROP).codes['SURE2147'][day]);
+      ok('stored codes: pickup and drop differ', al.otpMorning !== al.otpEvening);
+      /* and never another rider's */
+      const others = refs.filter(r => r !== 'SURE2147')
+        .map(r => JSON.parse(PICK).codes[r][day]);
+      ok('stored codes: no other rider\u2019s code is sent',
+         others.indexOf(al.otpMorning) < 0);
+    } else {
+      ok('stored codes: no code on a non-ride day', al.otpMorning === '' && al.otpEvening === '');
+    }
+  }
+
+  /* the Saturday rollover: same riders, same days, new numbers, next generation */
+  const before = A.rows('ScheduledCabs')[0];
+  const roll = A.sb.rolloverWeeklyCodes();
+  ok('rollover: it runs', !!(roll && roll.ok), { error: roll && roll.error });
+  ok('rollover: it touched the cab', roll && roll.rolled === 1, { rolled: roll && roll.rolled });
+  const after = A.rows('ScheduledCabs')[0];
+  const bPick = JSON.parse(String(before['OTPMorning']));
+  const aPick = JSON.parse(String(after['OTPMorning']));
+  ok('rollover: the generation is bumped', aPick.v === bPick.v + 1, { was: bPick.v, now: aPick.v });
+  ok('rollover: the same riders are kept',
+     Object.keys(aPick.codes).sort().join(',') === refs.slice().sort().join(','));
+  ok('rollover: the same days are kept',
+     Object.keys(aPick.codes['SURE2147']).sort().join(',') === DAYS.slice().sort().join(','));
+  let changed = 0, total = 0;
+  refs.forEach(r => DAYS.forEach(d => {
+    total++; if (aPick.codes[r][d] !== bPick.codes[r][d]) changed++; }));
+  ok('rollover: every code is replaced', changed === total, { changed: changed, total: total });
+  ok('rollover: the week moves to a Monday',
+     /^\d{4}-\d{2}-\d{2}$/.test(aPick.week) &&
+     new Date(aPick.week + 'T00:00:00').getDay() === 1, { week: aPick.week });
+
+  /* the old set is gone from the sheet, so an old code matches nothing */
+  const stillThere = refs.some(r => DAYS.some(d =>
+    String(after['OTPMorning']).indexOf(bPick.codes[r][d]) >= 0 &&
+    aPick.codes[r][d] !== bPick.codes[r][d]));
+  ok('rollover: last week\u2019s codes are not left in the cell', !stillThere);
+})();
+
+/* ---------------------------------------------------------------
    THE WORKBOOK SPELLS "Cab ID" WITH A SPACE
    Regression: the schema in the code says 'CabID', but the live workbook's
    Cabs tab is headed 'Cab ID'. rows_() keys every record on the exact header,

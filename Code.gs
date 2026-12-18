@@ -31,7 +31,7 @@
 /* Bump this string whenever this file is pasted into Apps Script. ?fn=version reports it,
    so the deployed build can be compared against the folder at a glance instead of being
    guessed at. */
-var BUILD = '2026-12-18.cab-id-tolerant-read';
+var BUILD = '2026-12-18.stored-ride-codes';
 
 var TABS = {
   Leads: ['Ref','Name','WhatsApp','Home','Home pin','Home (Google Maps)','Office','Office pin','Office (Google Maps)',
@@ -591,7 +591,9 @@ function handleDispatch_(p, fn) {
         /* Reads a Cabs row however the header is spelled. Without this,
            saveAllotment_ answers "Cab ... does not exist" for a cab that is
            plainly on the sheet, because the tab is headed 'Cab ID'. */
-        cabIdTolerantRead: (typeof cellOf_          === 'function')
+        cabIdTolerantRead: (typeof cellOf_          === 'function'),
+        storedRideCodes:   (typeof codeFor_          === 'function'),
+        codeRollover:      (typeof rolloverWeeklyCodes === 'function')
       }
     });
   }
@@ -697,6 +699,10 @@ function handleDispatch_(p, fn) {
   if (fn === 'saveAllotment') return json_(saveAllotment_(p));
   if (fn === 'savePools') return json_(savePools_(p));
   if (fn === 'checkExpiredTimers') return json_(checkExpiredTimers_());
+  /* Run the Saturday rollover by hand, and install its weekly trigger. Both are
+     admin-key endpoints: they rewrite every cab's codes. */
+  if (fn === 'rollCodes') return json_(rolloverWeeklyCodes());
+  if (fn === 'installCodeRollover') return json_(installCodeRollover());
 
   return json_({ ok: false, error: 'Unknown function: ' + fn });
 }

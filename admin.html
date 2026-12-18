@@ -3570,13 +3570,67 @@ function crewOf(s){
 }
 
 /* ---- D6: codes. Four digits, derived, held one week, wiped on Saturday. ---- */
-function otp(cabId,cusId,day,kind,ver){
-  var s=cabId+'|'+cusId+'|'+day+'|'+kind+'|'+(ver||1), h=7;
-  for(var i=0;i<s.length;i++){ h=(h*31+s.charCodeAt(i))>>>0; }
-  return String(1000+(h%9000));
+/* ---------------------------------------------------------------
+   RIDE CODES ARE STORED, NOT DERIVED
+
+   These used to be a hash of the cab id, the rider's reference and the
+   weekday: otp(cabId, cusId, day, kind, ver). Nothing was written down, so
+   anybody who knew a cab id and a reference could work a code out, and the
+   codes in the field were only ever as stable as the function that made them.
+
+   They are now generated once, when the cab is allotted, and kept on the
+   cab's ScheduledCabs row - OTPMorning holds the PICKUP set, OTPEvening the
+   DROP set, which is how the rider link has always read those columns. The
+   panel reads what is stored and never recomputes it.
+--------------------------------------------------------------- */
+function newCode(){
+  /* A real random code. crypto where the browser has it, Math.random where
+     it does not - either is unguessable from the cab id, which the old
+     derivation was not. */
+  if(window.crypto && crypto.getRandomValues){
+    var a=new Uint32Array(1); crypto.getRandomValues(a);
+    return String(1000+(a[0]%9000));
+  }
+  return String(1000+Math.floor(Math.random()*9000));
 }
-var OTPVER = {};           /* bumping this is what "regenerate" means */
-function otpVer(cabId){ return OTPVER[cabId]||1; }
+/* kind: 'in' = pickup (OTPMorning), 'off' = drop (OTPEvening) */
+function codeCell(s,kind){ return !s ? '' : (kind==='in' ? (s.otpMorning||'') : (s.otpEvening||'')); }
+function codeSet(cabId,kind){
+  var raw=codeCell(sched(cabId),kind);
+  if(!raw || String(raw).trim().charAt(0)!=='{') return null;
+  try{ var o=JSON.parse(raw); return (o&&o.codes)?o:null; }catch(e){ return null; }
+}
+function codeOf(cabId,ref,day,kind){
+  var set=codeSet(cabId,kind);
+  if(!set) return '';
+  var r=set.codes[ref];
+  return (r&&r[day]) ? String(r[day]) : '';
+}
+function codeVer(cabId){
+  var set=codeSet(cabId,'in')||codeSet(cabId,'off');
+  return set ? (Number(set.v)||1) : 0;
+}
+function codesMade(cabId){ return !!(codeSet(cabId,'in')||codeSet(cabId,'off')); }
+/* Which days each rider on this cab actually travels. The set is built to that
+   shape, so a rider who does not ride on Wednesday has no Wednesday code. */
+function codeDaysFor(c){
+  var out={};
+  (c.pay||[]).forEach(function(x){
+    var cu=cus(x.cus); if(!cu) return;
+    out[x.cus]=(cu.legs[c.leg]?cu.legs[c.leg].days:[])||[];
+  });
+  return out;
+}
+function buildCodeSets(c,week,ver){
+  var days=codeDaysFor(c), pick={}, drop={};
+  Object.keys(days).forEach(function(ref){
+    pick[ref]={}; drop[ref]={};
+    days[ref].forEach(function(d){ pick[ref][d]=newCode(); drop[ref][d]=newCode(); });
+  });
+  return { in:  JSON.stringify({ v:ver, week:week, codes:pick }),
+           off: JSON.stringify({ v:ver, week:week, codes:drop }) };
+}
+function otpVer(cabId){ return codeVer(cabId); }
 
 /* ---- scheduled cabs: a cab that has been allotted ---- */
 var SCHED = [];
@@ -3611,7 +3665,7 @@ function dropStop(t,cId){ return t.stops.filter(function(x){return x.who===cId&&
 function todayCodes(t,cId){
   var c=cab(t.cab); if(!c) return {in:'',off:''};
   var d=(t&&t.dayKey) || dayKeyOf(isoToday()) || DAYS[DAYS.length-1];
-  return {in:otp(c.id,cId,d,'in',otpVer(c.id)), off:otp(c.id,cId,d,'off',otpVer(c.id))};
+  return {in:codeOf(c.id,cId,d,'in'), off:codeOf(c.id,cId,d,'off')};
 }
 function tripOnTime(t){
   if(!t.started) return null;
@@ -3670,6 +3724,15 @@ function clockOf(ts){
   var d=new Date(String(ts));
   if(isNaN(d.getTime())) return '';
   return fmtClock(d.getHours()*60 + d.getMinutes());
+}
+/* A stored date as a person reads it: 21 Dec 2026. The sheet hands back
+   '2026-12-21 00:00:00', and that raw value with a midnight time on the end
+   was going straight to the screen. */
+var MONS_ = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function fmtDate(v){
+  var iso=isoOf(v); if(!iso) return '';
+  var p=iso.split('-');
+  return String(Number(p[2]))+' '+MONS_[Number(p[1])-1]+' '+p[0];
 }
 /* Mon..Fri exactly as the codes and the day grid spell them; null at the weekend. */
 function dayKeyOf(iso){
@@ -5188,7 +5251,7 @@ function allotOtp(ready){
        cab with no id on the sheet therefore shares one code space with every other
        such cab, and regenerating one would regenerate them all. Say so rather than
        handing out codes that are not anchored to this cab. */
-    if(s.otpDone && !c.id){
+    if(codesMade(c.id) && !c.id){
       h+='<div class="why bad" style="margin-top:12px">'+ic('warn')+'<div>'+
         '<b>These codes cannot be tied to this cab.</b>'+
         '<p style="margin:6px 0">Every code is worked out from the Cab ID, and this cab has none '+
@@ -5197,7 +5260,7 @@ function allotOtp(ready){
         'Run <span class="mono">repairBlankCabIds()</span> once in Apps Script, pull the sheet, '+
         'then make the codes again.</div></div>';
     }
-    if(s.otpDone && c.id){
+    if(codesMade(c.id) && c.id){
       h+='<div class="scroll" style="margin-top:12px"><table class="t"><thead><tr><th>Rider</th>'+
         DAYS.map(function(d){return '<th colspan="2" style="text-align:center">'+d+'</th>';}).join('')+
         '</tr><tr><th></th>'+DAYS.map(function(){
@@ -5209,8 +5272,8 @@ function allotOtp(ready){
         h+='<tr><td><span class="nm">'+esc(cu.nm)+'</span><br><span class="id">'+cu.id+'</span></td>';
         DAYS.forEach(function(d){
           if(days.indexOf(d)<0){ h+='<td class="id">—</td><td class="id">—</td>'; return; }
-          h+='<td class="mono">'+otp(c.id,cu.id,d,'in',v)+'</td>'+
-             '<td class="mono">'+otp(c.id,cu.id,d,'off',v)+'</td>';
+          h+='<td class="mono">'+esc(codeOf(c.id,cu.id,d,'in')||'—')+'</td>'+
+             '<td class="mono">'+esc(codeOf(c.id,cu.id,d,'off')||'—')+'</td>';
         });
         h+='</tr>';
       });
@@ -5277,18 +5340,18 @@ function startDateChoices(){
   var nextMon=new Date(today);
   var ahead=(8-(dow||7))%7;
   nextMon.setDate(nextMon.getDate()+(ahead===0?7:ahead));
-  out.push({ v:iso(nextMon), label:'Next Monday &mdash; '+iso(nextMon), end:fri(iso(nextMon)), monday:true });
+  out.push({ v:iso(nextMon), label:'Next Monday &mdash; '+fmtDate(iso(nextMon)), end:fri(iso(nextMon)), monday:true });
 
   var monAfter=new Date(nextMon); monAfter.setDate(monAfter.getDate()+7);
-  out.push({ v:iso(monAfter), label:'The Monday after &mdash; '+iso(monAfter), end:fri(iso(monAfter)), monday:true });
+  out.push({ v:iso(monAfter), label:'The Monday after &mdash; '+fmtDate(iso(monAfter)), end:fri(iso(monAfter)), monday:true });
 
   /* Mid-week starts, for when the riders are already waiting. */
   if(dow>=1 && dow<=5){
     var thisMon=new Date(today); thisMon.setDate(thisMon.getDate()-(dow-1));
-    out.unshift({ v:iso(today), label:'Today &mdash; '+iso(today)+' (part week)', end:fri(iso(thisMon)), monday:false });
+    out.unshift({ v:iso(today), label:'Today &mdash; '+fmtDate(iso(today))+' (part week)', end:fri(iso(thisMon)), monday:false });
     if(dow<5){
       var tom=new Date(today); tom.setDate(tom.getDate()+1);
-      out.splice(1,0,{ v:iso(tom), label:'Tomorrow &mdash; '+iso(tom)+' (part week)', end:fri(iso(thisMon)), monday:false });
+      out.splice(1,0,{ v:iso(tom), label:'Tomorrow &mdash; '+fmtDate(iso(tom))+' (part week)', end:fri(iso(thisMon)), monday:false });
     }
   }
   return out;
@@ -5313,9 +5376,9 @@ function allotDate(ready){
       '<td>'+(crew?esc(crew.nm):s.passed?'<span class="tag warn">passed</span>':'<span class="tag red">none</span>')+'</td>'+
       '<td>'+(s.otpDone?'<span class="tag ok dot">done</span>':'<span class="tag red dot">missing</span>')+'</td>'+
       '<td>'+(s.dateOk
-        ? '<b>'+esc(s.start)+'</b><br><span class="id">to '+esc(s.end||startDateEnd(s.start))+'</span>'
+        ? '<b>'+esc(fmtDate(s.start))+'</b><br><span class="id">to '+esc(fmtDate(s.end||startDateEnd(s.start)))+'</span>'
         : (locked
-            ? '<span class="id">'+esc(s.start||startDateChoices()[0].v)+' suggested</span>'
+            ? '<span class="id">'+esc(fmtDate(s.start||startDateChoices()[0].v))+' suggested</span>'
             : '<select class="fsel" data-startpick="'+esc(c.id)+'">'+
                 startDateChoices().map(function(o){
                   var sel=(s.start?s.start===o.v:o===startDateChoices()[0]);
@@ -5377,14 +5440,14 @@ function SCRsched(){
       (crew?'<span class="tag ok dot">ready</span>':'<span class="tag red dot">no driver</span>')+
       '<span class="tag '+(c.leg==='login'?'blue':'violet')+'">'+LEGS[c.leg].nm+'</span></div>'+
       '<div class="pcroute">'+esc(c.at)+' · '+esc(c.route)+'</div>'+
-      '<div class="pcfacts"><span>starts <b>'+esc(s.start)+'</b></span><span>'+c.pay.length+' riders</span>'+
+      '<div class="pcfacts"><span>starts <b>'+esc(fmtDate(s.start))+'</b></span><span>'+c.pay.length+' riders</span>'+
       '<span>'+(crew?esc(crew.nm)+' · '+esc(crew.plate):'nobody assigned')+'</span></div></div>'+
       '<div class="pcright"><button class="chev">'+ic('chev')+'</button></div></div>';
     if(!open){ h+='</div>'; return; }
     h+='<div class="hr"></div><div class="cardp">';
     if(!crew){
       h+='<div class="why bad" style="margin-top:0">'+ic('warn')+'<div><b>'+s.cab+' starts on '+
-        esc(s.start)+' and has nobody driving it.</b> There is no “decide later” at this stage — '+
+        esc(fmtDate(s.start))+' and has nobody driving it.</b> There is no “decide later” at this stage — '+
         'the riders have paid, the date is set and the cab either has a crew by the night before '+
         'or it does not run.</div></div>';
       h+=crewPicker(c,s,false);
@@ -5411,7 +5474,7 @@ function SCRsched(){
         (crew.kind==='pair'?' <span class="tag">own vehicle</span>':'')+'</dd>'+
         '<dt>Phone</dt><dd class="mono">'+esc(crew.ph)+'</dd>'+
         '<dt>Vehicle</dt><dd>'+esc(crew.veh)+' · <span class="mono">'+esc(crew.plate)+'</span></dd>'+
-        '<dt>Runs</dt><dd>'+esc(s.start)+' to '+esc(s.end||'Fri')+'</dd></dl>'+
+        '<dt>Runs</dt><dd>'+esc(fmtDate(s.start))+' to '+esc(fmtDate(s.end)||'Fri')+'</dd></dl>'+
         '<div class="verifybox"><button class="bt sm" data-clearcrew="'+c.id+'">Change driver</button></div>';
     }
     h+='<div class="sechd">Who is on it</div><div class="riders">'+
@@ -5550,7 +5613,7 @@ function tripRow(t){
       (sos?'<span class="tag red dot">SOS</span>':'')+
       (bad?'<span class="tag red dot">'+bad+' silent</span>':'')+
       (stale(t)?'<span class="tag warn dot">tracking stale</span>':'')+'</div>'+
-      '<div class="pcroute">'+(c?esc(c.route):'')+' \u00b7 '+esc(t.date)+'</div></div>'+
+      '<div class="pcroute">'+(c?esc(c.route):'')+' \u00b7 '+esc(fmtDate(t.date))+'</div></div>'+
     '<div class="tcrew">'+(crew
       ? '<b>'+esc(crew.nm)+'</b><span class="mono">'+esc(crew.ph)+'</span>'+
         '<span class="id">'+esc(crew.veh)+' \u00b7 '+esc(crew.plate)+'</span>'
@@ -5578,7 +5641,7 @@ function rideDetail(t){
       (c?'<span class="legtime '+(c.leg==='login'?'am':'pm')+'">'+ic(c.leg==='login'?'sun':'moon')+
         LEGS[c.leg].nm+' '+esc(c.at)+'</span>':'')+'</div>'+
       '<div class="pcroute">'+(c?esc(c.route):'')+' \u00b7 main job venue '+(c?esc(c.venue):'')+
-      ' \u00b7 '+esc(t.date)+'</div></div></div>'+
+      ' \u00b7 '+esc(fmtDate(t.date))+'</div></div></div>'+
     '<div class="rdh2">'+
       hcell('cal','Started',t.started?esc(t.started):'not yet',
         ot===null?'':(ot?'on time':'late off the mark'))+
@@ -6001,7 +6064,7 @@ function cabDetail(c){
     '<dt>Seats</dt><dd>'+c.seater+'-seater</dd>'+
     '<dt>From pool</dt><dd class="mono">'+esc(c.pool)+(p&&p.rb?' <span class="rbb">rebooked</span>':'')+'</dd>'+
     '<dt>Handed over</dt><dd>'+esc(c.handed)+'</dd>'+
-    '<dt>Starts</dt><dd>'+(s&&s.start?esc(s.start):'<span class="id">not scheduled</span>')+'</dd></dl></div>'+
+    '<dt>Starts</dt><dd>'+(s&&s.start?esc(fmtDate(s.start)):'<span class="id">not scheduled</span>')+'</dd></dl></div>'+
    '<div><div class="sechd">Crew</div>'+
     (crew?'<dl class="lv"><dt>Driver</dt><dd>'+esc(crew.nm)+' <span class="id">'+esc(crew.id)+'</span></dd>'+
       '<dt>Phone</dt><dd class="mono">'+esc(crew.ph)+'</dd>'+
@@ -8472,11 +8535,62 @@ document.addEventListener('click',function(ev){
     if(S.cpick) delete S.cpick[d.clearcrew];
     if(S.cpickMode) delete S.cpickMode[d.clearcrew];
     paint(); return; }
-  if(d.makeotp){ var s7=schedFor(d.makeotp); if(s7) s7.otpDone=true;
-    say('<b>Codes made for '+d.makeotp+'.</b> They wipe on Saturday and next week reuses the same cells.');
-    paint(); return; }
-  if(d.regen){ OTPVER[d.regen]=otpVer(d.regen)+1;
-    say('<b>New set for '+d.regen+'.</b> Every code from the old set is now dead.'); paint(); return; }
+  /* Making the codes GENERATES them and keeps them. They are written to the
+     cab's ScheduledCabs row - straight away if that row exists, otherwise with
+     the rest of the allotment when the start is confirmed. Nothing is derived
+     on the way back in, so a refresh shows the same numbers. */
+  if(d.makeotp || d.regen){
+    var cid7 = d.makeotp || d.regen;
+    var c7 = cab(cid7);
+    if(!c7){ say('<b>'+esc(cid7)+' is not a cab we can code.</b>'); paint(); return; }
+    var s7 = schedFor(cid7);
+    var regen = !!d.regen;
+    var ver7 = regen ? codeVer(cid7)+1 : (codeVer(cid7)||1);
+    var week7 = startDateChoices().filter(function(o){return o.monday;})[0];
+    var sets = buildCodeSets(c7, (s7.start ? isoOf(s7.start) : (week7?week7.v:'')), ver7);
+    s7.otpMorning = sets.in;
+    s7.otpEvening = sets.off;
+    s7.otpDone = true;
+    var n7 = 0;
+    try { var pm = JSON.parse(sets.in).codes;
+      Object.keys(pm).forEach(function(r){ n7 += Object.keys(pm[r]).length*2; }); } catch(e){}
+
+    /* If the allotment is already on the sheet, the new set replaces the old one
+       in the same two cells, which is what makes the previous set unusable. */
+    if(liveOn() && s7.dateOk){
+      var crew7 = crewOf(s7);
+      sheetGet('saveAllotment', {
+        cabId: cid7,
+        driverName: s7.drvName || (crew7?crew7.nm:''),
+        driverPhone: s7.drvPhone || (crew7?crew7.ph:''),
+        vehiclePlate: s7.plate || (crew7?crew7.plate:''),
+        cabType: s7.cabType || (crew7?crew7.veh:''),
+        otpMorning: s7.otpMorning,
+        otpEvening: s7.otpEvening,
+        startDate: s7.start, endDate: s7.end
+      }).then(function(r){
+        if(r && r.ok){
+          say('<b>'+(regen?'New set ':'')+n7+' codes saved for '+esc(cid7)+'.</b> '+
+              (regen?'Every code from set '+(ver7-1)+' is now dead. ':'')+
+              'They are on the sheet, so a refresh shows the same numbers.');
+          return pullSheet(true);
+        }
+        s7.otpMorning=''; s7.otpEvening=''; s7.otpDone=false;
+        say('<b>The codes were not saved.</b> '+esc((r&&r.error)||'The sheet gave no reason.')+
+            ' Nothing was written, so the old set still stands.');
+        paint();
+      }).catch(function(e){
+        s7.otpMorning=''; s7.otpEvening=''; s7.otpDone=false;
+        say('<b>Could not reach the sheet.</b> '+esc((e&&e.message)||String(e))+
+            ' The codes were not saved.');
+        paint();
+      });
+      return;
+    }
+    say('<b>'+n7+' codes made for '+esc(cid7)+'.</b> They are saved to the sheet when you confirm '+
+        'the start date. Saturday\u2019s rollover then writes the next week into the same cells.');
+    paint(); return;
+  }
   /* The 'Confirm this start' handler lives earlier in this same listener, where it
      also writes the allotment to the sheet. A second copy here would be unreachable,
      so changes to that step belong up there, not down here. */
@@ -15251,7 +15365,12 @@ function syncLiveSheetData(){
         pair: '',
         start: start,
         end: end,
-        otpDone: !!(otpM && otpE),
+        /* A stored set, not a flag. This used to be !!(otpM && otpE) against two
+           cells that were always empty, so every refresh reported "no codes yet"
+           for a cab whose codes had been made. */
+        otpDone: (function(a,b){ return [a,b].some(function(x){
+          x=String(x||'').trim(); if(x.charAt(0)!=='{') return false;
+          try{ var o=JSON.parse(x); return !!(o&&o.codes); }catch(e){ return false; } }); })(otpM,otpE),
         otpMorning: otpM,
         otpEvening: otpE,
         dateOk: !!(start && end),

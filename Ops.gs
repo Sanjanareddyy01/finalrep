@@ -458,7 +458,14 @@ function riderStatus_(p) {
       seatsTotal: seatsTotal, seatsTaken: seatsTaken, seatsPaid: seatsPaid,
       timerStart: seat.timerStart || '', hoursLeft: h === null || isNaN(h) ? null : Math.max(0, Math.round((24 - h) * 10) / 10),
       allotment: al ? { driverName: al['DriverName'], driverPhone: al['DriverPhone'], plate: al['VehiclePlate'], cabType: al['CabType'],
-        otpMorning: al['OTPMorning'], otpEvening: al['OTPEvening'], startDate: al['StartDate'], endDate: al['EndDate'] } : null });
+        /* This rider's own codes for today, read out of the stored set. The rider
+           link shows otpMorning as the PICKUP code and otpEvening as the DROP code,
+           which is what those two columns have always meant here. Nothing is sent
+           for another rider, and nothing for another day. */
+        otpMorning: codeFor_(al['OTPMorning'], ref, dayKeyFor_(new Date())),
+        otpEvening: codeFor_(al['OTPEvening'], ref, dayKeyFor_(new Date())),
+        otpDay: dayKeyFor_(new Date()),
+        startDate: al['StartDate'], endDate: al['EndDate'] } : null });
   });
   /* Which pool, if any, the office has put this rider in, and how full it is.
      Without this the rider link had no way to tell "nobody has pooled you yet" from
@@ -571,4 +578,147 @@ function recordRideEvent_(p) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ======================= RIDE CODES, STORED =============================
+   A rider's pickup and drop codes used to be DERIVED - a hash of the cab id,
+   the rider's reference and the weekday - and never written anywhere. Two
+   things were wrong with that. Anyone who knew a cab id and a reference could
+   work the code out, and because nothing was stored, a code was only ever as
+   stable as the function that produced it: change the derivation and every
+   code in the field silently changes with it.
+
+   Codes are now generated once, when the cab is allotted, and kept in the
+   cab's ScheduledCabs row. OTPMorning holds the PICKUP set, OTPEvening the
+   DROP set - which is how the rider link has always read those two columns.
+
+   Each cell holds one set:
+
+     { "v": 1,
+       "week": "2026-12-21",
+       "codes": { "SURE2147": { "Mon": "4821", "Tue": "9930", ... }, ... } }
+
+   v     the generation. Regenerating bumps it and overwrites the cell in the
+         same write, so every code of the previous set stops existing - there
+         is nothing left for an old code to match against.
+   week  the Monday the set belongs to. The Saturday rollover writes the next
+         Monday's set into these same cells.
+
+   A cell holding a bare four-digit code is an older row from before this
+   change; it is read as one code for everyone, so nothing breaks on the way.
+------------------------------------------------------------------------ */
+
+var DAY_KEYS_ = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+
+function dayKeyFor_(d) {
+  var i = (d || new Date()).getDay();              /* 0 Sun .. 6 Sat */
+  return (i >= 1 && i <= 5) ? DAY_KEYS_[i - 1] : '';
+}
+
+function isoDate_(d) {
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) +
+         '-' + ('0' + d.getDate()).slice(-2);
+}
+
+/* The Monday after today, in the script's own timezone. */
+function nextMondayISO_() {
+  var d = new Date();
+  var add = (8 - (d.getDay() || 7)) % 7;
+  if (add === 0) add = 7;
+  d.setDate(d.getDate() + add);
+  return isoDate_(d);
+}
+
+function randomCode_() {
+  return String(1000 + Math.floor(Math.random() * 9000));
+}
+
+function codeSetParse_(cell) {
+  if (cell === undefined || cell === null) return null;
+  var s = String(cell).trim();
+  if (s.charAt(0) !== '{') return null;
+  try {
+    var o = JSON.parse(s);
+    if (!o || typeof o !== 'object' || !o.codes) return null;
+    return { v: Number(o.v) || 1, week: String(o.week || ''), codes: o.codes };
+  } catch (e) {
+    return null;
+  }
+}
+
+/* One rider's code for one day. An unreadable or missing set gives nothing
+   rather than a guess - a wrong code shown to a rider is worse than none. */
+function codeFor_(cell, ref, day) {
+  var set = codeSetParse_(cell);
+  if (!set) {
+    /* An older row kept a single code in the cell for the whole cab. Pass it
+       through unchanged so nothing in the field breaks while rows are migrated. */
+    return String(cell === undefined || cell === null ? '' : cell).trim();
+  }
+  if (!day) return '';
+  var forRider = set.codes[String(ref)];
+  if (!forRider) return '';
+  return String(forRider[day] || '');
+}
+
+/* Same riders, same days, new numbers, next generation. */
+function regenCodeSet_(set, week) {
+  var out = { v: (Number(set.v) || 1) + 1, week: week, codes: {} };
+  Object.keys(set.codes).forEach(function (ref) {
+    out.codes[ref] = {};
+    Object.keys(set.codes[ref] || {}).forEach(function (day) {
+      out.codes[ref][day] = randomCode_();
+    });
+  });
+  return out;
+}
+
+/**
+ * The Saturday rollover. Every allotted cab's codes are replaced with the next
+ * week's set, written into the same two cells, so the week that has just ended
+ * cannot be read back out of the sheet.
+ */
+function rolloverWeeklyCodes() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName('ScheduledCabs');
+  if (!sh || sh.getLastRow() < 2) return { ok: true, rolled: 0, note: 'No scheduled cabs.' };
+
+  var head = headers_(sh);
+  var mCol = findColIdx_(head, 'OTPMorning'), eCol = findColIdx_(head, 'OTPEvening');
+  if (mCol < 0 || eCol < 0) return { ok: false, error: 'ScheduledCabs has no OTP columns.' };
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var week = nextMondayISO_(), rolled = 0, skipped = 0;
+    for (var row = 2; row <= sh.getLastRow(); row++) {
+      var pick = codeSetParse_(sh.getRange(row, mCol + 1).getValue());
+      var drop = codeSetParse_(sh.getRange(row, eCol + 1).getValue());
+      if (!pick && !drop) { skipped++; continue; }
+      if (pick) sh.getRange(row, mCol + 1).setValue(JSON.stringify(regenCodeSet_(pick, week)));
+      if (drop) sh.getRange(row, eCol + 1).setValue(JSON.stringify(regenCodeSet_(drop, week)));
+      rolled++;
+    }
+    return { ok: true, rolled: rolled, skipped: skipped, week: week };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Installs the Saturday rollover. Idempotent: run it as often as you like.
+ * The hour is the script project's own timezone, which is Asia/Kolkata.
+ */
+function installCodeRollover() {
+  var handler = 'rolloverWeeklyCodes';
+  var existing = ScriptApp.getProjectTriggers().filter(function (t) {
+    return t.getHandlerFunction() === handler;
+  });
+  for (var i = 1; i < existing.length; i++) ScriptApp.deleteTrigger(existing[i]);
+  if (!existing.length) {
+    ScriptApp.newTrigger(handler).timeBased()
+      .onWeekDay(ScriptApp.WeekDay.SATURDAY).atHour(2).create();
+    return { ok: true, handler: handler, created: true };
+  }
+  return { ok: true, handler: handler, created: false, kept: 1, removedDuplicates: Math.max(0, existing.length - 1) };
 }
