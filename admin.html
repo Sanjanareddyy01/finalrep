@@ -8171,14 +8171,18 @@ document.addEventListener('click',function(ev){
 
   if(d.setdate){
     var scid = d.setdate;
-    var s8 = sched(scid);
-    if(s8){
-      var win = nextWeekWindow();
-      s8.dateOk = true;
-      s8.start = s8.start || win.start;
-      s8.end   = s8.end   || win.end;
-    }
-    if(liveOn() && s8){
+    /* schedFor, not sched: a cab nobody has touched yet has no allotment row, and
+       sched() returns nothing for it. That used to make this whole block fall through
+       to the "not connected" message and write nothing, even with the sheet connected. */
+    var s8 = schedFor(scid);
+    /* Honour the start the admin picked in the dropdown, not a hard-coded next Monday. */
+    var picked8 = document.querySelector('[data-startpick="' + scid + '"]');
+    var firstChoice = startDateChoices()[0];
+    s8.dateOk = true;
+    s8.start = (picked8 && picked8.value) || s8.start ||
+               (firstChoice ? firstChoice.v : nextWeekWindow().start);
+    s8.end   = startDateEnd(s8.start) || s8.end || nextWeekWindow().end;
+    if(liveOn()){
       var sCrew = crewOf(s8);
       var dName = s8.drvName || (sCrew ? sCrew.nm : '');
       var dPlate = s8.plate || (sCrew ? sCrew.plate : '');
@@ -8415,17 +8419,9 @@ document.addEventListener('click',function(ev){
     paint(); return; }
   if(d.regen){ OTPVER[d.regen]=otpVer(d.regen)+1;
     say('<b>New set for '+d.regen+'.</b> Every code from the old set is now dead.'); paint(); return; }
-  if(d.setdate){
-    var s8=schedFor(d.setdate);
-    /* Confirm what the dropdown is actually showing, not a hard-coded next Monday. */
-    var picked=document.querySelector('[data-startpick="'+d.setdate+'"]');
-    if(s8){
-      s8.start = (picked && picked.value) || s8.start || startDateChoices()[0].v;
-      s8.end   = startDateEnd(s8.start);
-      s8.dateOk = true;
-    }
-    say('<b>'+esc(d.setdate)+' starts '+esc(s8?s8.start:win2.start)+'.</b> It is now in Scheduled Cabs.');
-    S.nav='sched'; S.schedOpen=d.setdate; paint(); return; }
+  /* The 'Confirm this start' handler lives earlier in this same listener, where it
+     also writes the allotment to the sheet. A second copy here would be unreachable,
+     so changes to that step belong up there, not down here. */
   if(d.undate){ var s9=schedFor(d.undate); if(s9){ s9.dateOk=false; s9.start=''; } paint(); return; }
   if(d.schtog){ S.schedOpen=S.schedOpen===d.schtog?'':d.schtog; paint(); return; }
 
