@@ -121,7 +121,7 @@ function handoverPool_(p) {
 
     var cabId = String(p.cabId || uniqueId_('CB-', 'Cabs', 'CabID'));
     var shC = ss.getSheetByName('Cabs') || ensureSheet_(ss, 'Cabs');
-    if (rows_('Cabs').some(function (c) { return String(c['CabID']) === cabId; })) return { ok: false, error: 'Cab ' + cabId + ' already exists.' };
+    if (rows_('Cabs').some(function (c) { return String(cellOf_(c, 'CabID')) === cabId; })) return { ok: false, error: 'Cab ' + cabId + ' already exists.' };
     var handedAt = nowIso_();
     riders.forEach(function (r) { r.timerStart = handedAt; });
     var stops = route._stops || routeStopsOf_(String(route['RouteID']));
@@ -445,7 +445,7 @@ function riderStatus_(p) {
     if (!seat) return;
     var dismissed = String(c['Status']).toLowerCase() === 'dismissed';
     var h = seat.timerStart ? (Date.now() - Date.parse(seat.timerStart)) / 3600000 : null;
-    var al = dismissed ? null : sched.filter(function (s) { return String(s['CabID']) === String(c['CabID']); })[0];
+    var al = dismissed ? null : sched.filter(function (s) { return String(cellOf_(s, 'CabID')) === String(cellOf_(c, 'CabID')); })[0];
     /* How many seats this cab actually holds and how many are actually taken. The rider
        link needs these to draw the seat row honestly: without them it had nothing to go
        on and painted every other seat as "Booked", telling a rider their cab was full
@@ -454,7 +454,7 @@ function riderStatus_(p) {
     var seatsTaken = arr.filter(function (x) { return x && x.cus; }).length;
     var seatsPaid  = arr.filter(function (x) { return x && String(x.st || '').toLowerCase() === 'verified'; }).length;
 
-    cabs.push({ cabId: c['CabID'], leg: c['Leg'], time: c['Time'], route: c['Route'], cabStatus: c['Status'], seat: seat.seat || '', payment: seat.st || '',
+    cabs.push({ cabId: cellOf_(c, 'CabID'), leg: c['Leg'], time: c['Time'], route: c['Route'], cabStatus: c['Status'], seat: seat.seat || '', payment: seat.st || '',
       seatsTotal: seatsTotal, seatsTaken: seatsTaken, seatsPaid: seatsPaid,
       timerStart: seat.timerStart || '', hoursLeft: h === null || isNaN(h) ? null : Math.max(0, Math.round((24 - h) * 10) / 10),
       allotment: al ? { driverName: al['DriverName'], driverPhone: al['DriverPhone'], plate: al['VehiclePlate'], cabType: al['CabType'],

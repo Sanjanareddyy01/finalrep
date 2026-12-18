@@ -238,6 +238,26 @@ function normCol_(h) {
 }
 
 /**
+ * Reads a column off a rows_() record however the header happens to be spelled.
+ *
+ * rows_() keys each record on the exact header text, and this workbook is not
+ * consistent: the Cabs tab says "Cab ID" while ScheduledCabs says "CabID". Any
+ * code reading c['CabID'] off a Cabs row therefore got undefined, which is why
+ * saveAllotment_ answered "Cab ... does not exist" for a cab sitting plainly on
+ * the sheet. routeAppend_ was already made tolerant when writing; this is the
+ * same tolerance when reading.
+ */
+function cellOf_(row, name) {
+  if (!row) return '';
+  if (row[name] !== undefined) return row[name];
+  var want = normCol_(name);
+  for (var k in row) {
+    if (Object.prototype.hasOwnProperty.call(row, k) && normCol_(k) === want) return row[k];
+  }
+  return '';
+}
+
+/**
  * Validates that an array of header strings contains no duplicate normalized column names.
  * Detects collisions such as 'Cab ID' vs 'CabID' vs 'Cab_ID'.
  */
@@ -1433,7 +1453,7 @@ function saveAllotment_(p) {
     /* ---- 1. The cab must exist and be at a stage that can be allotted ---- */
     var cabsSh = ss.getSheetByName('Cabs');
     if (!cabsSh) return { ok: false, error: 'There is no Cabs tab, so there is nothing to allot. Nothing was saved.' };
-    var cab = rows_('Cabs').filter(function (c) { return String(c['CabID']) === cabId; })[0];
+    var cab = rows_('Cabs').filter(function (c) { return String(cellOf_(c, 'CabID')) === cabId; })[0];
     if (!cab) return { ok: false, error: 'Cab ' + cabId + ' does not exist. Nothing was saved.' };
     var cabStatus = String(cab['Status'] || '').toLowerCase();
     if (cabStatus !== 'handed' && cabStatus !== 'allotted') {
@@ -1554,10 +1574,10 @@ function saveAllotment_(p) {
     var allCabs = rows_('Cabs');
     var clashes = [];
     rows_('ScheduledCabs').forEach(function (s) {
-      var otherCabId = String(s['CabID'] || '').trim();
+      var otherCabId = String(cellOf_(s, 'CabID') || '').trim();
       if (!otherCabId || otherCabId === cabId) return;
 
-      var otherCab = allCabs.filter(function (c) { return String(c['CabID']) === otherCabId; })[0];
+      var otherCab = allCabs.filter(function (c) { return String(cellOf_(c, 'CabID')) === otherCabId; })[0];
       if (otherCab && String(otherCab['Status'] || '').toLowerCase() === 'dismissed') return;
 
       var otherLeg = String((otherCab && otherCab['Leg']) || s['Leg'] || '').toLowerCase();

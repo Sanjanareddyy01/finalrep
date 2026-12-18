@@ -1112,6 +1112,58 @@ ok('and the reason given is allocation, not status',
    who brings his own car could not be allotted at all. An independent is now a row
    in the Drivers tab that carries its own VehiclePlate and Seats.
 --------------------------------------------------------------- */
+/* ---------------------------------------------------------------
+   THE WORKBOOK SPELLS "Cab ID" WITH A SPACE
+   Regression: the schema in the code says 'CabID', but the live workbook's
+   Cabs tab is headed 'Cab ID'. rows_() keys every record on the exact header,
+   so String(c['CabID']) read undefined for every Cabs row and saveAllotment_
+   answered "Cab CAB-... does not exist" for a cab sitting plainly on the
+   sheet. Writing was made tolerant earlier (routeAppend_); this is reading.
+--------------------------------------------------------------- */
+(function spacedCabHeader() {
+  const A = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
+  ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(A.ensure);
+  A.ensure('Drivers'); A.ensure('Vehicles');
+
+  const sh = A.sb.SpreadsheetApp.getActiveSpreadsheet();
+  const dsh = sh.getSheetByName('Drivers');
+  dsh.getRange(1, 1, 1, 3).setValues([['DriverName','DriverPhone','Active']]);
+  dsh.appendRow(['Ravi', '9385697567', 'Yes']);
+  const vsh = sh.getSheetByName('Vehicles');
+  vsh.getRange(1, 1, 1, 4).setValues([['VehiclePlate','Seats','Active','CabType']]);
+  vsh.appendRow(['TS23G2341', 3, 'Yes', '3-seater Hatch']);
+
+  const refs = ['SURE2147','HSYM5632','PALL1518'];
+  A.seed('Leads', refs.map(r => ({ Ref:r, Name:r, Status:'verified', Seater:3, WhatsApp:'9876500000' })));
+  A.seed('Payments', refs.map(r => ({ Ref:r, Name:r, Amount:1450, UTR:'U'+r,
+    Submitted:'2026-12-17', Verified:'2026-12-17', 'Verified by':'Admin' })));
+
+  /* the Cabs tab exactly as the live workbook heads it: spaces in the names */
+  const csh = sh.getSheetByName('Cabs');
+  csh.getRange(1, 1, 1, 11).setValues([['Cab ID','Pool ID','Leg','Seater','Time','Route',
+    'Venue','Price','HandedAt','Status','RidersJSON']]);
+  csh.appendRow(['CAB-2CBB261B','PL-MXRB5AIS','logout',3,'6:00 PM',
+    'Hitech City / Madhapur -> Uppal','Uppal',4350,'2026-12-17T11:04:18.891Z','handed',
+    JSON.stringify(refs.map((r,i) => ({ cus:r, seat:'Seat '+(i+1), st:'verified' })))]);
+
+  const res = A.get('saveAllotment', {
+    cabId:'CAB-2CBB261B', driverName:'Ravi', driverPhone:'9385697567',
+    vehiclePlate:'TS23G2341', cabType:'3-seater Hatch',
+    startDate:'2026-12-21', endDate:'2026-12-25'
+  });
+  ok('spaced header: a cab headed "Cab ID" is found, not reported missing',
+     !!(res && res.ok !== false), { error: res && res.error });
+
+  const saved = A.rows('ScheduledCabs');
+  ok('spaced header: the allotment row is written', saved.length === 1, { rows: saved.length });
+  if (saved.length) {
+    ok('spaced header: the driver is stored', String(saved[0]['DriverName']) === 'Ravi');
+    ok('spaced header: the plate is stored', String(saved[0]['VehiclePlate']) === 'TS23G2341');
+    ok('spaced header: the Monday start is stored',
+       String(saved[0]['StartDate']).indexOf('2026-12-21') === 0, { got: saved[0]['StartDate'] });
+  }
+})();
+
 (function allotment() {
   const A = makeEnv(['Code.gs','Routes.gs','Pooling.gs','Ops.gs']);
   ['Zones','Pricing','Leads','Payments','Pools','Cabs','ScheduledCabs','Routes','RouteStops','RideEvents'].forEach(A.ensure);
