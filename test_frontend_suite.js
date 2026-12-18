@@ -619,6 +619,39 @@ adminWindow.pullSheet(true).then(() => {
   assert.strictEqual(saved[0].drvName, 'Raju', 'the sheet must win over a stale draft');
 
   adminWindow.SCHED = savedSCHED; adminWindow.LIVE = savedLIVE;
+  /* A draft whose ONLY mark is that codes were made must survive too. The per-day
+     codes are derived, never stored, so making them sets otpDone and nothing else -
+     leaving that flag out of the test dropped the whole draft at the next pull. */
+  adminWindow.SCHED.length = 0;
+  adminWindow.SCHED.push({ cab:'CAB-CODES', drv:'', veh:'', plate:'', start:'', end:'',
+                           otpDone:true, dateOk:false, passed:false });
+  adminWindow.syncLiveSheetData();
+  assert.ok(adminWindow.SCHED.some(x => x.cab === 'CAB-CODES' && x.otpDone),
+    'a draft marked only by otpDone must survive - that is all making codes sets');
+
+  adminWindow.SCHED.length = 0;
+  adminWindow.SCHED.push({ cab:'CAB-PASSED', drv:'', veh:'', passed:true });
+  adminWindow.syncLiveSheetData();
+  assert.ok(adminWindow.SCHED.some(x => x.cab === 'CAB-PASSED'),
+    'passing on the driver must also count as a started draft');
+
+  /* Every ready cab gets a row in steps 2 and 3, even with no entry yet. */
+  assert.ok(typeof adminWindow.schedFor === 'function', 'schedFor must exist');
+  adminWindow.SCHED.length = 0;
+  const made = adminWindow.schedFor('CAB-NEW');
+  assert.ok(made && made.cab === 'CAB-NEW',
+    'a cab with no entry must get one rather than being skipped out of the table');
+
+  /* Start dates are a choice, and Monday is the default. */
+  assert.ok(typeof adminWindow.startDateChoices === 'function', 'startDateChoices must exist');
+  const choices = adminWindow.startDateChoices();
+  assert.ok(choices.length >= 2, 'there must be more than one start date to choose from');
+  assert.ok(choices.some(o => o.monday), 'a Monday must always be offered');
+  assert.ok(choices.every(o => /^\d{4}-\d{2}-\d{2}$/.test(o.v)), 'every option must be a real ISO date');
+  const mon = choices.filter(o => o.monday)[0];
+  assert.strictEqual(adminWindow.startDateEnd(mon.v).length, 10,
+    'each start must resolve to an end date');
+
   console.log('[PASS] 3f. Allotment in progress survives a refresh; the sheet still wins.');
 
   adminWindow.POOLS = savedPOOLS0; adminWindow.CABS = savedCABS0;

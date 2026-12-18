@@ -5115,7 +5115,7 @@ function allotCrew(ready){
 function allotOtp(ready){
   var h='';
   ready.forEach(function(c){
-    var s=sched(c.id); if(!s) return;
+    var s=schedFor(c.id);
     var v=otpVer(c.id);
     h+='<div class="card" style="margin-top:12px"><div class="cardp">'+
       '<div class="pcttl"><b class="mono">'+c.id+'</b>'+
@@ -5175,6 +5175,73 @@ function allotOtp(ready){
   });
   return h;
 }
+/* ---------------------------------------------------------------
+   EVERY READY CAB HAS A ROW IN EVERY STEP
+
+   Steps 2 and 3 did `var s = sched(c.id); if(!s) return;` - so a cab with no SCHED
+   entry was skipped silently and the table rendered with headers and an empty body.
+   The entry was only ever created as a side effect of DRAWING step 1, so a cab you
+   had not opened there, or whose draft had been dropped, simply had no start date
+   row at all. That is why the Start date step looked empty.
+--------------------------------------------------------------- */
+function schedFor(cabId){
+  var s = sched(cabId);
+  if(s) return s;
+  SCHED.push({ cab:cabId, drv:'', veh:'', pair:'', start:'', end:'',
+               otpDone:false, dateOk:false, passed:false });
+  return sched(cabId);
+}
+
+/* ---------------------------------------------------------------
+   WHEN DOES THIS CAB START?
+
+   The panel only ever offered next Monday, as a fixed label. A cab often has to
+   start sooner (a rider already paid and is waiting) or later (the driver is not
+   free until the week after), so the date is now a choice. Mondays stay the default
+   because a week of seat-days is priced Monday to Friday; the other options are
+   there for when the week has already begun.
+--------------------------------------------------------------- */
+function startDateChoices(){
+  function iso(dt){
+    return dt.getFullYear()+'-'+('0'+(dt.getMonth()+1)).slice(-2)+'-'+('0'+dt.getDate()).slice(-2);
+  }
+  function fri(mondayISO){
+    var p=mondayISO.split('-');
+    var d=new Date(+p[0], +p[1]-1, +p[2]);
+    d.setDate(d.getDate()+4);
+    return iso(d);
+  }
+  var now=new Date();
+  var today=new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var dow=today.getDay();                      /* 0 Sun .. 6 Sat */
+  var out=[];
+
+  var nextMon=new Date(today);
+  var ahead=(8-(dow||7))%7;
+  nextMon.setDate(nextMon.getDate()+(ahead===0?7:ahead));
+  out.push({ v:iso(nextMon), label:'Next Monday &mdash; '+iso(nextMon), end:fri(iso(nextMon)), monday:true });
+
+  var monAfter=new Date(nextMon); monAfter.setDate(monAfter.getDate()+7);
+  out.push({ v:iso(monAfter), label:'The Monday after &mdash; '+iso(monAfter), end:fri(iso(monAfter)), monday:true });
+
+  /* Mid-week starts, for when the riders are already waiting. */
+  if(dow>=1 && dow<=5){
+    var thisMon=new Date(today); thisMon.setDate(thisMon.getDate()-(dow-1));
+    out.unshift({ v:iso(today), label:'Today &mdash; '+iso(today)+' (part week)', end:fri(iso(thisMon)), monday:false });
+    if(dow<5){
+      var tom=new Date(today); tom.setDate(tom.getDate()+1);
+      out.splice(1,0,{ v:iso(tom), label:'Tomorrow &mdash; '+iso(tom)+' (part week)', end:fri(iso(thisMon)), monday:false });
+    }
+  }
+  return out;
+}
+
+function startDateEnd(startISO){
+  var all=startDateChoices();
+  for(var i=0;i<all.length;i++){ if(all[i].v===startISO) return all[i].end; }
+  return nextWeekWindow().end;
+}
+
 function allotDate(ready){
   var h='<div class="note2" style="margin-top:14px">A cab starts on a Monday. The date can only be '+
     'confirmed once the codes exist — a cab cannot run without them.</div>';
@@ -5182,17 +5249,26 @@ function allotDate(ready){
     '<th>Cab</th><th>Route</th><th>Crew</th><th>Codes</th><th>Start</th><th>Status</th><th></th>'+
     '</tr></thead><tbody>';
   ready.forEach(function(c){
-    var s=sched(c.id); if(!s) return;
+    var s=schedFor(c.id);
     var crew=crewOf(s), locked=!s.otpDone;
     h+='<tr><td class="mono">'+c.id+'</td><td>'+esc(c.route)+'<br><span class="id">'+esc(c.at)+'</span></td>'+
       '<td>'+(crew?esc(crew.nm):s.passed?'<span class="tag warn">passed</span>':'<span class="tag red">none</span>')+'</td>'+
       '<td>'+(s.otpDone?'<span class="tag ok dot">done</span>':'<span class="tag red dot">missing</span>')+'</td>'+
-      '<td>'+(s.start?'<b>'+esc(s.start)+'</b>':'<span class="id">'+esc(nextWeekWindow().start)+' suggested</span>')+'</td>'+
+      '<td>'+(s.dateOk
+        ? '<b>'+esc(s.start)+'</b><br><span class="id">to '+esc(s.end||startDateEnd(s.start))+'</span>'
+        : (locked
+            ? '<span class="id">'+esc(s.start||startDateChoices()[0].v)+' suggested</span>'
+            : '<select class="fsel" data-startpick="'+esc(c.id)+'">'+
+                startDateChoices().map(function(o){
+                  var sel=(s.start?s.start===o.v:o===startDateChoices()[0]);
+                  return '<option value="'+esc(o.v)+'"'+(sel?' selected':'')+'>'+o.label+'</option>';
+                }).join('')+
+              '</select>'))+'</td>'+
       '<td>'+(s.dateOk?'<span class="tag ok dot">confirmed</span>'
              :locked?'<span class="tag">locked</span>':'<span class="tag warn dot">waiting</span>')+'</td>'+
       '<td>'+(s.dateOk?'<button class="bt sm" data-undate="'+c.id+'">Undo</button>'
              :locked?'<span class="id">make the codes first</span>'
-             :'<button class="bt sm pri" data-setdate="'+c.id+'">Confirm '+esc(nextWeekWindow().start)+'</button>')+'</td></tr>';
+             :'<button class="bt sm pri" data-setdate="'+c.id+'">Confirm this start</button>')+'</td></tr>';
   });
   return h+'</tbody></table></div></div>';
 }
@@ -7913,6 +7989,16 @@ function say(t){ S.toast=t; }
    that is said out loud instead of silently creating a second row.
    --------------------------------------------------------------- */
 document.addEventListener('change',function(ev){
+  /* Remember the chosen start date immediately. Held only in the DOM, a repaint -
+     and the panel repaints often - would snap the dropdown back to the default. */
+  var el=ev.target;
+  if(el && el.getAttribute && el.getAttribute('data-startpick')){
+    var sd=schedFor(el.getAttribute('data-startpick'));
+    if(sd){ sd.start=el.value; sd.end=startDateEnd(el.value); }
+  }
+}, true);
+
+document.addEventListener('change',function(ev){
   var el=ev.target.closest&&ev.target.closest('[data-zn]');
   if(!el) return;
   var parts=String(el.dataset.zn||'').split('.'), i=Number(parts[0]), field=parts[1];
@@ -8325,8 +8411,14 @@ document.addEventListener('click',function(ev){
   if(d.regen){ OTPVER[d.regen]=otpVer(d.regen)+1;
     say('<b>New set for '+d.regen+'.</b> Every code from the old set is now dead.'); paint(); return; }
   if(d.setdate){
-    var s8=sched(d.setdate), win2=nextWeekWindow();
-    if(s8){ s8.dateOk=true; s8.start=s8.start||win2.start; s8.end=s8.end||win2.end; }
+    var s8=schedFor(d.setdate);
+    /* Confirm what the dropdown is actually showing, not a hard-coded next Monday. */
+    var picked=document.querySelector('[data-startpick="'+d.setdate+'"]');
+    if(s8){
+      s8.start = (picked && picked.value) || s8.start || startDateChoices()[0].v;
+      s8.end   = startDateEnd(s8.start);
+      s8.dateOk = true;
+    }
     say('<b>'+esc(d.setdate)+' starts '+esc(s8?s8.start:win2.start)+'.</b> It is now in Scheduled Cabs.');
     S.nav='sched'; S.schedOpen=d.setdate; paint(); return; }
   if(d.undate){ var s9=sched(d.undate); if(s9){ s9.dateOk=false; s9.start=''; } paint(); return; }
@@ -14844,9 +14936,14 @@ function syncLiveSheetData(){
   });
   var drafts = SCHED.filter(function(x){
     if(!x || savedCabIds[x.cab]) return false;
-    /* only keep a draft somebody has actually started filling in */
+    /* Only keep a draft somebody has actually started filling in. otpDone, dateOk and
+       passed matter as much as the crew fields: the per-day codes are DERIVED, never
+       stored, so making them sets otpDone and nothing else. Leaving those three out
+       meant an admin who passed on the driver and went straight to the codes had the
+       whole draft dropped at the next pull - the codes appeared and vanished. */
     return !!(x.drv || x.veh || x.pair || x.drvName || x.plate ||
-              x.otpMorning || x.otpEvening || x.start || x.end);
+              x.otpMorning || x.otpEvening || x.start || x.end ||
+              x.otpDone || x.dateOk || x.passed);
   });
 
   // Reset non-core operational arrays unconditionally so demo or stale data never bleeds into live state
