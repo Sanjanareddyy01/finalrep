@@ -5086,7 +5086,7 @@ function allotCrew(ready){
   h+='<div class="note2" style="margin-top:14px">Only active drivers and vehicles from your own '+
     'Drivers and Vehicles tabs appear below. Verification happens in those tabs, never here.</div>';
   ready.forEach(function(c){
-    var s=sched(c.id)||(SCHED.push({cab:c.id,drv:'',veh:'',pair:'',start:'',end:'',otpDone:false,dateOk:false,passed:false}),sched(c.id));
+    var s=schedFor(c.id);
     var crew=crewOf(s);
     h+='<div class="card" style="margin-top:10px"><div class="cardp">'+
       '<div class="pcttl"><b class="mono">'+c.id+'</b>'+
@@ -5184,6 +5184,11 @@ function allotOtp(ready){
    had not opened there, or whose draft had been dropped, simply had no start date
    row at all. That is why the Start date step looked empty.
 --------------------------------------------------------------- */
+/* Every handler that CHANGES an allotment must use schedFor, never sched. They all
+   read `var s = sched(id); if(s){ ...save... }` and then said "assigned" regardless -
+   so when no entry existed the save was silently dropped while the success message
+   still appeared. That is why the driver and vehicle showed for a moment and then
+   vanished, and why step 3 still read "none" and "missing" afterwards. */
 function schedFor(cabId){
   var s = sched(cabId);
   if(s) return s;
@@ -8376,12 +8381,12 @@ document.addEventListener('click',function(ev){
   }
   /* ---- allotment ---- */
   if(d.astep){ S.allotStep=d.astep; paint(); return; }
-  if(d.setpair){ var sp2=d.setpair.split('|'), s2=sched(sp2[0]);
+  if(d.setpair){ var sp2=d.setpair.split('|'), s2=schedFor(sp2[0]);
     if(s2){ s2.pair=sp2[1]; s2.drv=''; s2.veh=''; s2.passed=false; }
     say('<b>'+(fp(sp2[1])||{}).nm+' assigned to '+sp2[0]+'</b> with his own vehicle.'); paint(); return; }
   if(d.setcrew){
     var cid=d.setcrew, dv=document.getElementById('drv_'+cid), vh=document.getElementById('veh_'+cid),
-        pr=document.getElementById('pair_'+cid), s3=sched(cid);
+        pr=document.getElementById('pair_'+cid), s3=schedFor(cid);
     if(S.cpick) delete S.cpick[cid];
     if(S.cpickMode) delete S.cpickMode[cid];
     if(pr&&pr.value){
@@ -8393,19 +8398,19 @@ document.addEventListener('click',function(ev){
     if(s3){ s3.drv=dv.value; s3.veh=vh.value; s3.pair=''; s3.passed=false; }
     say('<b>'+(fd(dv.value)||{}).nm+' assigned to '+cid+'</b> with '+(fv(vh.value)||{}).plate+'.');
     paint(); return; }
-  if(d.setboth){ var sb2=d.setboth.split('|'), s4=sched(sb2[0]);
+  if(d.setboth){ var sb2=d.setboth.split('|'), s4=schedFor(sb2[0]);
     if(s4){ s4.drv=sb2[1]; s4.veh=sb2[2]; s4.pair=''; s4.passed=false; }
     say('<b>'+(fd(sb2[1])||{}).nm+' assigned to '+sb2[0]+'.</b>'); paint(); return; }
-  if(d.pass){ var s5=sched(d.pass); if(s5){ s5.passed=true; s5.drv=''; s5.veh=''; s5.pair=''; }
+  if(d.pass){ var s5=schedFor(d.pass); if(s5){ s5.passed=true; s5.drv=''; s5.veh=''; s5.pair=''; }
     if(S.cpick) delete S.cpick[d.pass];
     if(S.cpickMode) delete S.cpickMode[d.pass];
     say('<b>Passed on '+d.pass+'.</b> Scheduled Cabs will not let it out until a driver is assigned there.');
     paint(); return; }
-  if(d.clearcrew){ var s6=sched(d.clearcrew); if(s6){ s6.drv=''; s6.veh=''; s6.pair=''; s6.passed=false; }
+  if(d.clearcrew){ var s6=schedFor(d.clearcrew); if(s6){ s6.drv=''; s6.veh=''; s6.pair=''; s6.passed=false; }
     if(S.cpick) delete S.cpick[d.clearcrew];
     if(S.cpickMode) delete S.cpickMode[d.clearcrew];
     paint(); return; }
-  if(d.makeotp){ var s7=sched(d.makeotp); if(s7) s7.otpDone=true;
+  if(d.makeotp){ var s7=schedFor(d.makeotp); if(s7) s7.otpDone=true;
     say('<b>Codes made for '+d.makeotp+'.</b> They wipe on Saturday and next week reuses the same cells.');
     paint(); return; }
   if(d.regen){ OTPVER[d.regen]=otpVer(d.regen)+1;
@@ -8421,7 +8426,7 @@ document.addEventListener('click',function(ev){
     }
     say('<b>'+esc(d.setdate)+' starts '+esc(s8?s8.start:win2.start)+'.</b> It is now in Scheduled Cabs.');
     S.nav='sched'; S.schedOpen=d.setdate; paint(); return; }
-  if(d.undate){ var s9=sched(d.undate); if(s9){ s9.dateOk=false; s9.start=''; } paint(); return; }
+  if(d.undate){ var s9=schedFor(d.undate); if(s9){ s9.dateOk=false; s9.start=''; } paint(); return; }
   if(d.schtog){ S.schedOpen=S.schedOpen===d.schtog?'':d.schtog; paint(); return; }
 
   /* ---- ride day ---- */
