@@ -31,7 +31,7 @@
 /* Bump this string whenever this file is pasted into Apps Script. ?fn=version reports it,
    so the deployed build can be compared against the folder at a glance instead of being
    guessed at. */
-var BUILD = '2026-12-17.per-leg-pooling';
+var BUILD = '2026-12-18.cab-id-tolerant-read';
 
 var TABS = {
   Leads: ['Ref','Name','WhatsApp','Home','Home pin','Home (Google Maps)','Office','Office pin','Office (Google Maps)',
@@ -587,7 +587,11 @@ function handleDispatch_(p, fn) {
         derivedReturnLeg:  (typeof reverseRoute_      === 'function'),
         geometryMatching:  (typeof routeReachable_    === 'function'),
         oneWayTimes:       (typeof normRide_          === 'function'),
-        repairOneWayTimes: (typeof repairOneWayTimes  === 'function')
+        repairOneWayTimes: (typeof repairOneWayTimes  === 'function'),
+        /* Reads a Cabs row however the header is spelled. Without this,
+           saveAllotment_ answers "Cab ... does not exist" for a cab that is
+           plainly on the sheet, because the tab is headed 'Cab ID'. */
+        cabIdTolerantRead: (typeof cellOf_          === 'function')
       }
     });
   }
