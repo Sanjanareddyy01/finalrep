@@ -15237,10 +15237,15 @@ function syncLiveSheetData(){
 
       SCHED.push({
         cab: cabId,
-        drv: drvName ? 'DR_' + (idx + 1) : '',
+        /* crewOf() resolves these through fd()/fv(), which key on the driver's
+           NAME and the vehicle's PLATE - the same keys the backend validates on.
+           These used to be invented ids ('DR_1', 'VEH_1') that matched nothing,
+           so every allotment read back off the sheet resolved to no crew at all
+           and Ride Day showed "no driver" for a cab that plainly had one. */
+        drv: drvName || '',
         drvName: drvName,
         drvPhone: drvPhone,
-        veh: plate ? 'VEH_' + (idx + 1) : '',
+        veh: plate || '',
         plate: plate,
         cabType: cabType,
         pair: '',

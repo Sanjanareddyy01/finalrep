@@ -769,6 +769,15 @@ adminWindow.pullSheet(true).then(() => {
     assert.strictEqual(live.riders[0].due, '6:00 PM', 'the promised time comes from the cab');
     assert.strictEqual(live.stops.length, 6, 'each rider needs a pickup and a drop');
     assert.ok(live.track, 'a trip must carry a tracking object, or opening the cab throws');
+    /* The crew must resolve from the sheet, not just sit on the trip object.
+       Regression: SCHED carried invented ids ('DR_1', 'VEH_1') that matched no
+       driver or vehicle, so crewOf() returned nothing and every cab read back
+       off the sheet showed "no driver" however it had been allotted. */
+    const crew = adminWindow.crewOf(adminWindow.sched(CAB));
+    assert.ok(crew, 'a saved allotment must resolve to a crew');
+    assert.strictEqual(crew.nm, 'Ravi', 'the driver must resolve by name');
+    assert.strictEqual(crew.plate, 'TS03P4145', 'the vehicle must resolve by plate');
+
 
     /* Nothing pressed yet: scheduled, not running. */
     if(isWeekday){
