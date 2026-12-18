@@ -3604,10 +3604,13 @@ function trip(id){ return TRIPS.filter(function(t){return t.id===id;})[0]; }
 /* a rider's own two stops on this trip */
 function pickStop(t,cId){ return t.stops.filter(function(x){return x.who===cId&&x.kind==='pick';})[0]||null; }
 function dropStop(t,cId){ return t.stops.filter(function(x){return x.who===cId&&x.kind==='drop';})[0]||null; }
-/* the codes for today, from the same derivation Allotment uses */
+/* the codes for today, from the same derivation Allotment uses.
+   The day used to be pinned to DAYS[4] because the screen was built against a
+   Friday example, so every cab showed Friday's codes whatever day it was and the
+   rider's app disagreed with the panel. The day now comes from the trip itself. */
 function todayCodes(t,cId){
   var c=cab(t.cab); if(!c) return {in:'',off:''};
-  var d=DAYS[4];                       /* the demo day is a Friday */
+  var d=(t&&t.dayKey) || dayKeyOf(isoToday()) || DAYS[DAYS.length-1];
   return {in:otp(c.id,cId,d,'in',otpVer(c.id)), off:otp(c.id,cId,d,'off',otpVer(c.id))};
 }
 function tripOnTime(t){
@@ -3635,6 +3638,56 @@ var GRACE = { board:5, exit:15 };
 function silentIn(r){ return !r.inAt && r.lateIn>GRACE.board; }
 function silentOff(r){ return !!r.inAt && !r.offAt && r.lateOff>GRACE.exit; }
 function stale(t){ return t.st==='running' && t.track && t.track.ageMin>5; }
+
+/* ---------------------------------------------------------------
+   WHICH DAY A SCHEDULED CAB BELONGS TO
+
+   ScheduledCabs holds the week a cab runs: StartDate is the Monday the riders
+   agreed to, EndDate the Friday it closes. Ride Day is execution only, so a cab
+   reaches it on its start date and not before - until then it is still an
+   allotment and belongs in Scheduled Cabs. Once the week is over it drops to
+   Earlier. Nothing here is seeded: a cab with no confirmed start has no place
+   on this screen at all.
+--------------------------------------------------------------- */
+function isoToday(){
+  var d=new Date();
+  return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);
+}
+/* The sheet may hand back a plain date, a Date, or a full ISO stamp. */
+function isoOf(v){
+  if(!v) return '';
+  var s=String(v).trim();
+  var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if(m) return m[1]+'-'+m[2]+'-'+m[3];
+  var d=new Date(s);
+  if(isNaN(d.getTime())) return '';
+  return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);
+}
+/* A recorded event stamp as a clock the panel can show. fmtClock takes minutes
+   of the day, so a timestamp has to be turned into minutes first. */
+function clockOf(ts){
+  if(!ts) return '';
+  var d=new Date(String(ts));
+  if(isNaN(d.getTime())) return '';
+  return fmtClock(d.getHours()*60 + d.getMinutes());
+}
+/* Mon..Fri exactly as the codes and the day grid spell them; null at the weekend. */
+function dayKeyOf(iso){
+  if(!iso) return null;
+  var p=String(iso).split('-');
+  var d=new Date(+p[0],+p[1]-1,+p[2]);
+  if(isNaN(d.getTime())) return null;
+  var i=d.getDay();                        /* 0 Sun .. 6 Sat */
+  return (i>=1&&i<=5) ? DAYS[i-1] : null;
+}
+/* 'future' keeps the cab out of Ride Day entirely. */
+function tripBucket(startISO, endISO){
+  if(!startISO) return 'future';           /* no confirmed start: still an allotment */
+  var today=isoToday();
+  if(today < startISO) return 'future';
+  if(endISO && today > endISO) return 'past';
+  return dayKeyOf(today) ? 'today' : 'past';  /* a weekend inside the week is not a ride day */
+}
 
 var SOS = [];
 function sosFor(tripId){ return SOS.filter(function(s){ return s.trip===tripId && s.state==='open'; }); }
@@ -5553,8 +5606,11 @@ function rideDetail(t){
       '<div class="rfoot"><button class="bt sm" data-gmapstrip="'+t.id+'">'+ic('map')+
       'Open in Google Maps</button></div></div></div>'+
     '<div class="card"><div class="cardp"><div class="ch">Tracking link (for the driver)</div>'+
-      '<div class="linkbox"><span class="mono">'+esc(k.url)+'</span>'+
-      '<button class="bt sm" data-copy="'+esc(k.url)+'">Copy</button></div>'+
+      (k.url
+        ? '<div class="linkbox"><span class="mono">'+esc(k.url)+'</span>'+
+          '<button class="bt sm" data-copy="'+esc(k.url)+'">Copy</button></div>'
+        : '<div class="why info">'+ic('info')+'<div>No tracking link yet. Nothing reports this '+
+          'cab\u2019s position, so call the driver rather than wait for a dot.</div></div>')+
       '<div class="posn'+(st?' stale':'')+'">'+
         '<span class="dotg '+(st?'warn':'ok')+'"></span>'+
         '<div style="min-width:0"><b>'+(k.where?esc(k.where):'nothing yet')+'</b>'+
@@ -5645,7 +5701,9 @@ function rideDetail(t){
       '<td><span class="tag '+stt.k+' dot">'+esc(stt.t)+'</span></td></tr>';
   });
   h+='</tbody></table></div></div>';
-  h+='<div class="note2">The codes above are this Friday\u2019s set. They are wiped on Saturday and next '+
+  h+='<div class="note2">The codes above are '+
+    esc(t.day==='today' ? (t.dayKey?t.dayKey+'\u2019s':'today\u2019s') : 'that week\u2019s')+
+    ' set, derived for this cab, this rider and this day. They are wiped on Saturday and next '+
     'week is written into the same cells, so a code can never be read back after the ride it belonged to.</div>';
   return h;
 }
@@ -15225,35 +15283,129 @@ function syncLiveSheetData(){
         });
       }
 
-      if(matchedCab){
+      /* ------------------------- RIDE DAY -------------------------
+         One trip per scheduled cab, built entirely from the sheet.
+
+         This block used to stamp day:'today' and st:'running' on every row it
+         saw, so a cab booked for a Monday three weeks out appeared as if it
+         were on the road, and a finished week never moved to Earlier. The day
+         now comes from StartDate and EndDate, and the status from what the
+         riders have actually pressed.
+      ------------------------------------------------------------- */
+      var startISO = isoOf(start), endISO = isoOf(end);
+      var bucket = tripBucket(startISO, endISO);
+
+      if(matchedCab && bucket !== 'future'){
+        var todayISO = isoToday();
+        /* The weekday the codes are read for: today while the week is running,
+           otherwise the last working day of the week it belonged to. */
+        var dayKey = (bucket === 'today') ? dayKeyOf(todayISO) : DAYS[DAYS.length - 1];
+
+        /* This cab's riders, and only the events belonging to them. While the
+           week is running only today's events count - yesterday's check-in must
+           not read as if the rider is already aboard this morning. */
+        var onCab = {};
+        (matchedCab.pay || []).forEach(function(mp){ if(mp.cus) onCab[String(mp.cus)] = true; });
         var rideEvs = (d.rideEvents || []).filter(function(ev){
-          return matchedCab.pay.some(function(mp){ return String(mp.cus) === String(ev['Ref']); });
+          if(!onCab[String(ev['Ref'])]) return false;
+          return bucket !== 'today' || isoOf(ev['Timestamp']) === todayISO;
         });
+        var lastEvent = function(ref, kind){
+          var hit = null;
+          rideEvs.forEach(function(ev){
+            if(String(ev['Ref']) !== String(ref)) return;
+            if(String(ev['Event'] || '').toLowerCase() !== kind) return;
+            hit = ev;                                  /* the latest one wins */
+          });
+          return hit;
+        };
+
+        var promised = matchedCab.at || '';            /* the time we promised the cab */
+        var now = new Date();
+        var nowMin = now.getHours() * 60 + now.getMinutes();
+        var dueMin = minsOf(promised);
+
+        /* Seat 1..n as the car is actually sat in, so the seat map can place them. */
+        var backRow = (matchedCab.seater === 3)
+          ? ['Back left', 'Back right']
+          : ['Back left', 'Back middle', 'Back right'];
+        var seatNames = ['Front'].concat(backRow);
+
+        var riders = (matchedCab.pay || []).map(function(p, si){
+          var l = REGS.find(function(x){ return x.id === p.cus; });
+          var cu0 = cus(p.cus);
+          var evIn = lastEvent(p.cus, 'checkin'), evOff = lastEvent(p.cus, 'checkout');
+          var inAt = evIn ? clockOf(evIn['Timestamp']) : '';
+          var offAt = evOff ? clockOf(evOff['Timestamp']) : '';
+          /* The drop we actually promised, where the registration gives one.
+             Nothing is invented: no stored time means the column stays blank. */
+          var dueOff = '';
+          if(matchedCab.leg === 'login' && cu0 && cu0.legs && cu0.legs.login &&
+             cu0.legs.login.at && cu0.legs.login.at !== promised) dueOff = cu0.legs.login.at;
+          var dueOffMin = minsOf(dueOff);
+          return {
+            cus: p.cus,
+            nm: l ? l.nm : (cu0 ? cu0.nm : p.cus),
+            seat: seatNames[si] || p.seat,
+            seatRef: p.seat,
+            st: p.st,
+            utr: p.utr,
+            due: promised,
+            dueOff: dueOff,
+            inAt: inAt,
+            offAt: offAt,
+            /* The clock starts at the time we promised, not when the cab turned up. */
+            lateIn: (bucket === 'today' && !inAt && dueMin && nowMin > dueMin) ? (nowMin - dueMin) : 0,
+            lateOff: (bucket === 'today' && inAt && !offAt && dueOffMin && nowMin > dueOffMin)
+                     ? (nowMin - dueOffMin) : 0,
+            gone: false
+          };
+        });
+
+        /* Where the cab is up to, from the riders rather than a guess. */
+        var anyIn = riders.some(function(r){ return !!r.inAt; });
+        var allOff = riders.length > 0 && riders.every(function(r){ return !!r.offAt; });
+        var firstIn = '';
+        riders.forEach(function(r){ if(r.inAt && !firstIn) firstIn = r.inAt; });
+
+        /* Pickup and drop for each rider. "Cab came" stays empty because nothing
+           reports the cab's arrival; boarding is what we genuinely know, so it
+           closes the stop without claiming a time we were never told. */
+        var stops = [];
+        riders.forEach(function(r){
+          var cu0 = cus(r.cus);
+          stops.push({ who: r.cus, kind: 'pick', nm: (cu0 ? cu0.home : '') || matchedCab.route || '',
+                       due: r.due, arr: '', left: r.inAt });
+          stops.push({ who: r.cus, kind: 'drop', nm: matchedCab.venue || '',
+                       due: r.dueOff, arr: '', left: r.offAt });
+        });
+
         TRIPS.push({
           id: 'TRIP-' + cabId,
           cab: cabId,
-          day: 'today',
-          date: start || '',
-          st: 'running',
+          day: (bucket === 'today') ? 'today' : 'past',
+          dayKey: dayKey,
+          date: (bucket === 'today') ? todayISO : (endISO || startISO || ''),
+          start: startISO,
+          end: endISO,
+          st: (bucket !== 'today') ? 'done' : (allOff ? 'done' : (anyIn ? 'running' : 'scheduled')),
           drv: drvName,
           drvPhone: drvPhone,
           veh: cabType,
           plate: plate,
-          started: matchedCab.at || '',
+          started: firstIn,
           otpMorning: otpM,
           otpEvening: otpE,
           route: matchedCab.route,
-          ev: rideEvs.map(function(ev){ return { at: ev['Timestamp'], w: ev['Name'] + ' (' + ev['Event'] + ')', s: 'rider link' }; }),
-          riders: (matchedCab.pay || []).map(function(p){
-            var l = REGS.find(function(x){ return x.id === p.cus; });
-            return {
-              cus: p.cus,
-              nm: l ? l.nm : p.cus,
-              seat: p.seat,
-              st: p.st,
-              utr: p.utr
-            };
-          })
+          /* No tracking feed exists yet, so this carries no position rather than a
+             stale-looking one. stale() needs ageMin > 5, so an empty feed never
+             raises a false "tracking has gone quiet". */
+          track: { url: '', where: '', at: '', ageMin: 0, kmh: 0, next: '', eta: '', done: 0, left: 0 },
+          stops: stops,
+          ev: rideEvs.map(function(ev){
+            return { at: clockOf(ev['Timestamp']), w: ev['Name'] + ' (' + ev['Event'] + ')', s: 'rider link' };
+          }),
+          riders: riders
         });
       }
     });

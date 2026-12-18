@@ -654,7 +654,182 @@ adminWindow.pullSheet(true).then(() => {
 
   console.log('[PASS] 3f. Allotment in progress survives a refresh; the sheet still wins.');
 
+  /* ---------------------------------------------------------------
+     3g. ONE HANDLER PER ALLOTMENT ACTION
+     Regression: 'Confirm this start' was handled TWICE inside the same click
+     listener. The first copy ran and returned; the second - the one carrying the
+     schedFor fix and the start-date dropdown - was unreachable. So the admin
+     picked a date, pressed Confirm, and the panel answered "not connected to the
+     sheet" while writing nothing, because the live copy still used sched() and
+     bailed out for any cab with no allotment row yet.
+  --------------------------------------------------------------- */
+  const adminSrc = require('fs').readFileSync(
+    require('path').join(__dirname, 'admin.html'), 'utf8');
+
+  /* Every mutating allotment action must be handled exactly once. A second copy
+     in the same listener is dead code and silently diverges from the live one. */
+  ['d.setdate', 'd.setboth', 'd.setpair', 'd.makeotp', 'd.clearcrew', 'd.undate', 'd.pass']
+    .forEach(function (h) {
+      const n = adminSrc.split('if(' + h + ')').length - 1;
+      assert.strictEqual(n, 1,
+        h + ' must be handled exactly once, found ' + n +
+        ' - a duplicate inside the same listener is unreachable');
+    });
+
+  /* The live Confirm path must create the allotment row rather than bail out. */
+  const confirmBlock = adminSrc.slice(
+    adminSrc.indexOf('if(d.setdate)'),
+    adminSrc.indexOf('if(d.setdate)') + 1400);
+  assert.ok(/var s8 = schedFor\(scid\)/.test(confirmBlock),
+    'Confirm this start must use schedFor(scid): sched() returns nothing for a cab ' +
+    'with no allotment row, which drops the save');
+  assert.ok(/data-startpick/.test(confirmBlock),
+    'Confirm this start must read the start-date dropdown, not assume next Monday');
+  assert.ok(!/liveOn\(\) && s8/.test(confirmBlock),
+    'Confirm must not gate the sheet write on an allotment row already existing');
+
+  console.log('[PASS] 3g. One reachable handler per allotment action; Confirm creates its row and honours the picked date.');
+
   adminWindow.POOLS = savedPOOLS0; adminWindow.CABS = savedCABS0;
+
+  /* ---------------------------------------------------------------
+     3h. RIDE DAY IS BUILT FROM ScheduledCabs, ON THE RIGHT DAY
+     Regression: the live builder stamped day:'today' and st:'running' on every
+     scheduled cab it read, and todayCodes() was pinned to DAYS[4] because the
+     screen had been built against a Friday example. So a cab booked for a Monday
+     weeks away showed as on the road, a finished week never fell to Earlier, and
+     every rider was shown Friday's code whatever day it actually was.
+     Driven with the real evening cab, CAB-2CBB261B.
+  --------------------------------------------------------------- */
+  (function rideDayFromSheet(){
+    const keepCABS = adminWindow.CABS, keepCUS = adminWindow.CUS,
+          keepREGS = adminWindow.REGS, keepLIVE = adminWindow.LIVE,
+          keepSCHED = adminWindow.SCHED, keepTRIPS = adminWindow.TRIPS;
+
+    const CAB = 'CAB-2CBB261B';
+    const refs = ['SURE2147', 'HSYM5632', 'PALL1518'];
+    const names = { SURE2147:'Raj', HSYM5632:'Suraj', PALL1518:'Pallavi' };
+
+    adminWindow.CABS = [{
+      id: CAB, pool:'PL-MXRB5AIS', leg:'logout', seater:3, at:'6:00 PM',
+      route:'Hitech City / Madhapur \u2192 Uppal', venue:'Uppal', price:4350,
+      pay: refs.map((r,i) => ({ cus:r, seat:'Seat '+(i+1), st:'verified', utr:'1234'+i }))
+    }];
+    adminWindow.CUS = refs.map(r => ({
+      id:r, ref:r, nm:names[r], home:'Hitech City', office:'Uppal', seater:3,
+      legs:{ login:{at:'',days:[],pool:''}, logout:{at:'6:00 PM',days:['Mon','Tue','Wed','Thu','Fri'],pool:'PL-MXRB5AIS'} }
+    }));
+    adminWindow.REGS = refs.map(r => ({ id:r, nm:names[r] }));
+
+    /* Mondays, measured from whatever day this suite is actually run on. */
+    function iso(d){ return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2); }
+    const now = new Date(), t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const dow = t0.getDay();                       /* 0 Sun .. 6 Sat */
+    const thisMon = new Date(t0); thisMon.setDate(thisMon.getDate() - ((dow + 6) % 7));
+    const thisFri = new Date(thisMon); thisFri.setDate(thisFri.getDate() + 4);
+    const nextMon = new Date(thisMon); nextMon.setDate(nextMon.getDate() + 7);
+    const nextFri = new Date(nextMon); nextFri.setDate(nextFri.getDate() + 4);
+    const lastMon = new Date(thisMon); lastMon.setDate(lastMon.getDate() - 7);
+    const lastFri = new Date(lastMon); lastFri.setDate(lastFri.getDate() + 4);
+
+    /* Every start date offered must be a Monday. */
+    [thisMon, nextMon, lastMon].forEach(function(m){
+      assert.strictEqual(m.getDay(), 1, 'a cab week must start on a Monday');
+    });
+
+    function load(startD, endD, events){
+      adminWindow.LIVE = { url:'https://example.test/exec', on:true, data:{ ok:true,
+        scheduledCabs:[{ CabID:CAB, DriverName:'Ravi', DriverPhone:'9385697567',
+          VehiclePlate:'TS03P4145', CabType:'6-seater MPV',
+          OTPMorning:'', OTPEvening:'', StartDate:iso(startD), EndDate:iso(endD) }],
+        rideEvents: events || [] } };
+      adminWindow.syncLiveSheetData();
+      return adminWindow.TRIPS.filter(t => t.cab === CAB)[0] || null;
+    }
+
+    /* A. a week that has not started yet never reaches Ride Day. */
+    assert.strictEqual(load(nextMon, nextFri), null,
+      'a cab whose start date has not arrived must stay in Scheduled Cabs, not Ride Day');
+
+    /* B. a week already finished belongs under Earlier. */
+    const past = load(lastMon, lastFri);
+    assert.ok(past, 'a finished week must still be listed');
+    assert.strictEqual(past.day, 'past', 'a finished week belongs under Earlier');
+    assert.strictEqual(past.st, 'done', 'a finished week is not still running');
+
+    /* C. the running week, with the real driver and riders off the sheet. */
+    const live = load(thisMon, thisFri);
+    assert.ok(live, 'the current week must appear on Ride Day');
+    const isWeekday = dow >= 1 && dow <= 5;
+    assert.strictEqual(live.day, isWeekday ? 'today' : 'past',
+      'a weekday inside the week is a ride day; a weekend is not');
+    assert.strictEqual(live.drv, 'Ravi', 'the driver must come from ScheduledCabs');
+    assert.strictEqual(live.plate, 'TS03P4145', 'and the vehicle');
+    assert.strictEqual(live.riders.length, 3, 'all three riders must be carried over');
+    assert.strictEqual(live.riders[0].due, '6:00 PM', 'the promised time comes from the cab');
+    assert.strictEqual(live.stops.length, 6, 'each rider needs a pickup and a drop');
+    assert.ok(live.track, 'a trip must carry a tracking object, or opening the cab throws');
+
+    /* Nothing pressed yet: scheduled, not running. */
+    if(isWeekday){
+      assert.strictEqual(live.st, 'scheduled',
+        'a cab nobody has boarded is scheduled, not running');
+    }
+
+    /* D. the codes are this day's, not a fixed Friday's. */
+    if(isWeekday){
+      const key = adminWindow.dayKeyOf(adminWindow.isoToday());
+      const want = adminWindow.otp(CAB, 'SURE2147', key, 'in', adminWindow.otpVer(CAB));
+      const got = adminWindow.todayCodes(live, 'SURE2147');
+      assert.strictEqual(got.in, want, 'the pickup code must be derived for today');
+      assert.ok(/^\d{4}$/.test(got.in) && /^\d{4}$/.test(got.off),
+        'both codes must be four digits');
+      assert.notStrictEqual(got.in, got.off, 'pickup and drop codes must differ');
+      if(key !== 'Fri'){
+        const friday = adminWindow.otp(CAB, 'SURE2147', 'Fri', 'in', adminWindow.otpVer(CAB));
+        assert.notStrictEqual(got.in, friday,
+          'the code must not be pinned to Friday - that is the bug this test guards');
+      }
+    }
+
+    /* D2. Day-independent: a trip carrying a day must use that day's codes.
+          Today may itself be a Friday, which would hide the DAYS[4] bug. */
+    const wed = adminWindow.todayCodes({ cab:CAB, dayKey:'Wed' }, 'SURE2147');
+    const fri = adminWindow.todayCodes({ cab:CAB, dayKey:'Fri' }, 'SURE2147');
+    assert.strictEqual(wed.in, adminWindow.otp(CAB, 'SURE2147', 'Wed', 'in', adminWindow.otpVer(CAB)),
+      'a Wednesday trip must show Wednesday codes');
+    assert.notStrictEqual(wed.in, fri.in,
+      'the codes must change with the day, not stay pinned to Friday');
+
+    /* E. a rider pressing "I am in the cab" moves the trip, and only today's
+          event counts: yesterday's check-in must not read as aboard. */
+    if(isWeekday){
+      const stamp = new Date(); stamp.setHours(18, 5, 0, 0);
+      const yday = new Date(stamp); yday.setDate(yday.getDate() - 1);
+      const boarded = load(thisMon, thisFri, [
+        { EventID:'EV1', Ref:'SURE2147', Name:'Raj', Event:'checkin',
+          Timestamp:stamp.toISOString(), Status:'recorded' },
+        { EventID:'EV0', Ref:'PALL1518', Name:'Pallavi', Event:'checkin',
+          Timestamp:yday.toISOString(), Status:'recorded' }
+      ]);
+      assert.strictEqual(boarded.st, 'running', 'one rider aboard makes the cab running');
+      const raj = boarded.riders.filter(r => r.cus === 'SURE2147')[0];
+      const pal = boarded.riders.filter(r => r.cus === 'PALL1518')[0];
+      assert.ok(raj.inAt, 'the check-in time must show against the rider');
+      assert.strictEqual(pal.inAt, '',
+        'a check-in from another day must not read as aboard today');
+      assert.strictEqual(adminWindow.riderState(boarded, raj).t, 'In cab');
+      assert.strictEqual(boarded.ev.length, 1, 'only today\u2019s events belong to today\u2019s trip');
+      /* the counters the header shows */
+      assert.strictEqual(adminWindow.ridersToday(), 3, 'three riders are expected today');
+      assert.strictEqual(adminWindow.boardedToday(), 1, 'one of them has pressed I am in');
+    }
+
+    adminWindow.CABS = keepCABS; adminWindow.CUS = keepCUS; adminWindow.REGS = keepREGS;
+    adminWindow.LIVE = keepLIVE; adminWindow.SCHED = keepSCHED; adminWindow.TRIPS = keepTRIPS;
+  })();
+
+  console.log('[PASS] 3h. Ride Day is built from ScheduledCabs: right day, right status, today\u2019s codes.');
 
   /* ---------------------------------------------------------------
      THE "WAITING ON THE OTHER LEG" BANNER
