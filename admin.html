@@ -5475,6 +5475,20 @@ function SCRsched(){
         '<dt>Phone</dt><dd class="mono">'+esc(crew.ph)+'</dd>'+
         '<dt>Vehicle</dt><dd>'+esc(crew.veh)+' · <span class="mono">'+esc(crew.plate)+'</span></dd>'+
         '<dt>Runs</dt><dd>'+esc(fmtDate(s.start))+' to '+esc(fmtDate(s.end)||'Fri')+'</dd></dl>'+
+        /* The driver's own live-location link. There is no GPS in this system, so this
+           is what "Track my cab" opens on the rider's phone - and when it is empty the
+           rider is told there is nothing to open rather than shown a dead map. */
+        '<div class="sechd">Live location link</div>'+
+        '<div class="verifybox" style="gap:8px;flex-wrap:wrap">'+
+          '<input class="tx mono" id="trk_'+c.id+'" style="flex:1;min-width:240px" '+
+            'placeholder="Paste the link the driver shared (https://...)" value="'+esc(s.trackUrl||'')+'">'+
+          '<button class="bt sm" data-settrack="'+c.id+'">Save link</button>'+
+          (s.trackUrl?'<button class="bt sm" data-cleartrack="'+c.id+'">Remove</button>':'')+
+        '</div>'+
+        '<div class="by">'+(s.trackUrl
+          ? 'Riders on this cab can open this from <b>Track my cab</b>.'
+          : 'Until a link is here, riders are told tracking is not available and offered the driver\u2019s number instead.')+
+          ' Ask the driver to share live location on WhatsApp or Google Maps and paste what they send.</div>'+
         '<div class="verifybox"><button class="bt sm" data-clearcrew="'+c.id+'">Change driver</button></div>';
     }
     h+='<div class="sechd">Who is on it</div><div class="riders">'+
@@ -8193,6 +8207,7 @@ document.addEventListener('click',function(ev){
     '[data-stop],[data-offer],[data-offergo],[data-addgo],[data-addsave],[data-swapout],[data-shot],'+
     '[data-tocab],[data-topay],[data-person],[data-unhand],[data-astep],[data-setpair],[data-setcrew],'+
     '[data-setboth],[data-pass],[data-clearcrew],[data-makeotp],[data-regen],[data-setdate],[data-undate],'+
+    '[data-settrack],[data-cleartrack],'+
     '[data-schtog],[data-triptog],[data-trip],[data-copy],[data-rbsub],[data-unlock],[data-topool],'+
     '[data-poolcab],[data-rdsub],[data-flsub],[data-mtsub],[data-mttop],[data-sync],[data-rbtog],'+
     '[data-usrtog],[data-ridescus],[data-ridescab],[data-zt],[data-lt],[data-ls],[data-pd],[data-ps],'+
@@ -8594,6 +8609,48 @@ document.addEventListener('click',function(ev){
   /* The 'Confirm this start' handler lives earlier in this same listener, where it
      also writes the allotment to the sheet. A second copy here would be unreachable,
      so changes to that step belong up there, not down here. */
+  /* The driver's live-location link. Saved against the cab so the rider's
+     "Track my cab" opens something real; removing it puts the rider back to
+     being told plainly that there is nothing to track. */
+  if(d.settrack || d.cleartrack){
+    var cidT = d.settrack || d.cleartrack;
+    var sT = schedFor(cidT), crewT = crewOf(sT);
+    var inp = document.getElementById('trk_'+cidT);
+    var url = d.cleartrack ? '' : String((inp&&inp.value)||'').trim();
+    if(url && !/^https?:\/\//i.test(url)){
+      say('<b>That is not a link we can give a rider.</b> It has to start with http:// or https:// \u2014 '+
+          'paste what the driver actually shared.');
+      return;
+    }
+    if(!liveOn() || !sT.dateOk){
+      say('<b>This cab is not on the sheet yet.</b> Confirm its start date first, then the link has somewhere to live.');
+      return;
+    }
+    var prevT = sT.trackUrl || '';
+    sT.trackUrl = url;
+    sheetGet('saveAllotment', {
+      cabId: cidT,
+      driverName: sT.drvName || (crewT?crewT.nm:''),
+      driverPhone: sT.drvPhone || (crewT?crewT.ph:''),
+      vehiclePlate: sT.plate || (crewT?crewT.plate:''),
+      cabType: sT.cabType || (crewT?crewT.veh:''),
+      otpMorning: sT.otpMorning || '', otpEvening: sT.otpEvening || '',
+      trackUrl: url,
+      startDate: sT.start, endDate: sT.end
+    }).then(function(r){
+      if(r && r.ok){
+        say(url ? '<b>Live location link saved for '+esc(cidT)+'.</b> Riders on this cab can open it now.'
+                : '<b>Link removed from '+esc(cidT)+'.</b> Riders are told tracking is not available.');
+        return pullSheet(true);
+      }
+      sT.trackUrl = prevT;
+      say('<b>The link was not saved.</b> '+esc((r&&r.error)||'The sheet gave no reason.')); paint();
+    }).catch(function(e){
+      sT.trackUrl = prevT;
+      say('<b>Could not reach the sheet.</b> '+esc((e&&e.message)||String(e))); paint();
+    });
+    return;
+  }
   if(d.undate){ var s9=schedFor(d.undate); if(s9){ s9.dateOk=false; s9.start=''; } paint(); return; }
   if(d.schtog){ S.schedOpen=S.schedOpen===d.schtog?'':d.schtog; paint(); return; }
 
@@ -15371,6 +15428,7 @@ function syncLiveSheetData(){
         otpDone: (function(a,b){ return [a,b].some(function(x){
           x=String(x||'').trim(); if(x.charAt(0)!=='{') return false;
           try{ var o=JSON.parse(x); return !!(o&&o.codes); }catch(e){ return false; } }); })(otpM,otpE),
+        trackUrl: String(s['TrackURL'] || ''),
         otpMorning: otpM,
         otpEvening: otpE,
         dateOk: !!(start && end),

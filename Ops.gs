@@ -465,7 +465,18 @@ function riderStatus_(p) {
         otpMorning: codeFor_(al['OTPMorning'], ref, dayKeyFor_(new Date())),
         otpEvening: codeFor_(al['OTPEvening'], ref, dayKeyFor_(new Date())),
         otpDay: dayKeyFor_(new Date()),
-        startDate: al['StartDate'], endDate: al['EndDate'] } : null });
+        /* The driver's live-location link, if one has been put against this cab.
+           There is no GPS feed in this system, so when it is empty the rider is
+           told there is nothing to open rather than shown a dead map. */
+        trackUrl: safeTrackUrl_(al['TrackURL']),
+        startDate: al['StartDate'], endDate: al['EndDate'] } : null,
+      /* Where this rider is up to today, from RideEvents - so the screen survives
+         a refresh instead of forgetting that they are already in the cab. */
+      rideState: rideStateOf_(ref),
+      /* The contact this rider gave at registration, so Share and SOS can reach
+         a real person instead of a placeholder. Only their own contact. */
+      emergencyName: String(lead['Emergency name'] || ''),
+      emergencyPhone: String(lead['Emergency phone'] || '') });
   });
   /* Which pool, if any, the office has put this rider in, and how full it is.
      Without this the rider link had no way to tell "nobody has pooled you yet" from
@@ -551,8 +562,10 @@ function recordRideEvent_(p) {
   if (!ref || digits.length < 10 || !event) {
     return { ok: false, error: 'ref, phone, and event are required' };
   }
-  if (['checkin', 'checkout', 'onride', 'done'].indexOf(event) < 0) {
-    return { ok: false, error: 'Invalid event type. Supported: checkin, checkout' };
+  /* 'sos' is recorded like any other ride event so an alert leaves a trail,
+     and so the office can see it next to the check-in it belongs to. */
+  if (['checkin', 'checkout', 'onride', 'done', 'sos'].indexOf(event) < 0) {
+    return { ok: false, error: 'Invalid event type. Supported: checkin, checkout, sos' };
   }
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -721,4 +734,22 @@ function installCodeRollover() {
     return { ok: true, handler: handler, created: true };
   }
   return { ok: true, handler: handler, created: false, kept: 1, removedDuplicates: Math.max(0, existing.length - 1) };
+}
+
+
+/**
+ * What a rider's own screen should show today: before the ride, on it, or done.
+ * Read from RideEvents, today only - yesterday's check-in is not today's.
+ */
+function rideStateOf_(ref) {
+  var today = isoDate_(new Date()), state = 'before';
+  rows_('RideEvents').forEach(function (ev) {
+    if (String(ev['Ref']) !== String(ref)) return;
+    var stamp = String(ev['Timestamp'] || '');
+    if (stamp.slice(0, 10) !== today) return;
+    var kind = String(ev['Event'] || '').toLowerCase();
+    if (kind === 'checkin' || kind === 'onride') state = 'onride';
+    else if (kind === 'checkout' || kind === 'done') state = 'done';
+  });
+  return state;
 }

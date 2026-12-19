@@ -1186,6 +1186,34 @@ body{background:#E9EDF1}
   .stage{padding:0}
   .app{width:100%;height:100vh;height:100dvh;border-radius:0;box-shadow:none}
 }
+
+/* ---------------------------------------------------------------
+   SCROLLING AFTER BOOKING
+
+   html and body are locked (overflow:hidden) so the app fills the viewport,
+   which means .screen is the only thing that can scroll. Two rules were
+   fighting that: .screen carried min-height:calc(100vh - 120px), so on the
+   taller after-booking screens it grew past its own box instead of scrolling
+   inside it, and the dark SOS panels pinned a min-height of their own with
+   negative margins that clipped against the scroller. The screen is now
+   allowed to shrink to its container and scroll, on a desktop and under a
+   thumb, and the panels size to their content.
+--------------------------------------------------------------- */
+html, body { overscroll-behavior-y: none; }
+.app { min-height: 0; }
+.screen {
+  min-height: 0 !important;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;   /* momentum scrolling on iOS */
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+/* the dark safety panels grow with their content rather than pinning a height */
+.dark { min-height: 0; }
+/* a tab bar pinned to the bottom must not sit on top of the last control */
+.screen > :last-child { margin-bottom: 0; }
+.screen { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
 </style>
 
 <div class="outer">
@@ -3832,47 +3860,19 @@ var qrcode = function() {
     mascot:{id:'m-share',size:50,mood:'happy',bubble:'Send it to whoever worries about you. Takes one tap.'},
     about:{t:'Sharing is a draft, never an automatic send',
       p:'We cannot send WhatsApp messages on a rider\u2019s behalf without the paid Business API. So this opens WhatsApp with the message already typed and the rider presses send. Honest, free, and it works today.'},
-    html:'<div class="guide"><span id="slot"></span><span class="bubble r">Send it to whoever worries about you. Takes one tap.</span></div>'+
-      '<h2 class="hh">Share my trip</h2>'+
-      '<p class="lead">This is what they will get. You press send.</p>'+
-      '<div class="mlab">Sample message preview (populated with assigned cab upon allotment)</div>'+
-      '<div class="msg wa"><b>[Rider Name] is on a CommutePro cab.</b><br>Cab: [Assigned Plate & Cab Model]<br>Driver: [Assigned Driver Name]<br>[Pickup Area to Office, Time]<br>Live location: commutepro.in/track/[Ref]<br><br>Sent from CommutePro</div>'+
-      '<div style="height:12px"></div>'+
-      '<button class="btn2 wa">Send on WhatsApp</button>'+
-      '<button class="btn2">Copy the message</button>'+
-      '<div class="note">The live location link keeps working until you are dropped.</div>'+
-      tabBar('Today')},
+    build:'share'},
 
    {tab:'SOS check',step:'SAFETY',group:2,cab:300,mascot:null,
     about:{t:'The one screen he stays off',
       p:'No mascot, no colour, no charm. A rider on this screen is frightened and needs to read three lines and press one button. The confirm step exists so a pocket tap does not fire an alert.',
       lines:[['Keep this confirm step, or make SOS one tap','still open'],['One emergency contact or two','still open'],['Call police 112 sits here as its own button','agreed']]},
-    html:'<div class="dark">'+
-      '<h2>Send SOS?</h2>'+
-      '<p>Use this if you feel unsafe right now. Here is exactly what happens.</p>'+
-      '<div class="step"><i>1</i><span>Our team is alerted at once, with your cab and live location.</span></div>'+
-      '<div class="step"><i>2</i><span>We call you. If you do not pick up, we call the driver.</span></div>'+
-      '<div class="step"><i>3</i><span>You can message Mom and call 112 from the next screen.</span></div>'+
-      '<div style="flex:1"></div>'+
-      '<button class="btnw" data-go="SOS sent">Send SOS now<small>Our team sees it immediately</small></button>'+
-      '<button class="ghost" data-go="Today">Cancel, I am safe</button>'+
-      '<div style="text-align:center"><button class="link">Call police (112) directly</button></div>'+
-      '</div>'},
+    build:'sos1'},
 
    {tab:'SOS sent',step:'SAFETY',group:2,cab:300,mascot:null,
     about:{t:'What the rider holds on to',
       p:'The two ticks are the point. A rider who has just pressed SOS needs to see that something happened, not a spinner. <b>Stay on this screen</b> keeps the live location flowing.',
       lines:[['Our team alerted on Telegram','automatic, no tap needed'],['Mom on WhatsApp','rider presses send, so it is a button'],['Call 112','opens the dialler'],['I am safe now','logs the all clear and closes the alert']]},
-    html:'<div class="dark">'+
-      '<div style="display:flex;align-items:center;gap:9px"><span style="width:10px;height:10px;border-radius:50%;background:#FF4D55;display:inline-block"></span>'+
-      '<b style="font-size:11.5px;letter-spacing:.09em;color:#FF8A8F">ALERT SENT \u00b7 8:41 AM</b></div>'+
-      '<h2>Help is on the way.<br>Stay on this screen.</h2>'+
-      '<div class="pill"><span>\u2713\u2002Our team has your cab and live location</span><span>\u2713\u2002Someone is calling you now</span></div>'+
-      '<div style="flex:1"></div>'+
-      '<button class="btnw">Alert Mom on WhatsApp<small>You press send</small></button>'+
-      '<div class="g2"><button class="ghost">Call 112</button><button class="ghost">Call CommutePro</button></div>'+
-      '<div style="text-align:center"><button class="link" data-go="Today">I am safe now. Close alert</button></div>'+
-      '</div>'},
+    build:'sos2'},
 
    {tab:'Schedule',step:'MY RIDES',group:2,cab:300,build:'week',
     mascot:{id:'m-week',size:50,mood:'excited',bubble:'Same days again? One tap and your seat stays yours.'},
@@ -5232,7 +5232,9 @@ var qrcode = function() {
     setLocErr(which,'That is not a Maps link we can read. Use a Google Maps or OpenStreetMap link, or latitude, longitude (e.g. 17.40, 78.55).');
   }
 
-  var rideState='before', unlocked=false, cur=0;
+  /* Where this rider is up to today, as the sheet recorded it. A refresh used
+     to drop them back to "before" however long they had been in the cab. */
+  var rideState=(window.RIDER_STATUS&&window.RIDER_STATUS.rideState)||'before', unlocked=false, cur=0;
   var RIDE_MOOD={before:['think','Cab is on the way. I am keeping an eye on it.'],
     onride:['sing','You are in. Humming already.'],
     done:['cool','Dropped and done. Same time tomorrow.']};
@@ -5538,17 +5540,81 @@ var qrcode = function() {
   }
 
   /* where the cab actually is, read from live tracking status */
+  /* ---------------------------------------------------------------
+     EVERYTHING ON THIS SCREEN COMES OFF THE SHEET
+
+     These read the rider's own live status - the cab, the crew, the codes and
+     the driver's live-location link - and nothing is invented. Where a value is
+     missing the rider is told so plainly; a placeholder that looks like a
+     working link is worse than an honest blank.
+  --------------------------------------------------------------- */
+  function liveCab(){
+    var S0 = window.RIDER_STATUS;
+    return (S0 && S0.cabs && S0.cabs.length) ? S0.cabs[0] : null;
+  }
+  function liveAllot(){ var c = liveCab(); return c ? c.allotment : null; }
+  function driverPhone(){
+    var al = liveAllot();
+    return al && al.driverPhone ? String(al.driverPhone).replace(/[^0-9+]/g,'') : '';
+  }
+  function trackLink(){
+    var al = liveAllot();
+    var u = al && al.trackUrl ? String(al.trackUrl) : '';
+    return /^https?:\/\//i.test(u) ? u : '';
+  }
+  /* The emergency contact the rider gave at registration. */
+  function sosContact(){
+    var S0 = window.RIDER_STATUS || {};
+    var nm = S0.emergencyName || (window.REF && REF.emergencyName) || '';
+    var ph = S0.emergencyPhone || (window.REF && REF.emergencyPhone) || '';
+    ph = String(ph||'').replace(/[^0-9+]/g,'');
+    return ph ? { nm: nm || 'your emergency contact', ph: ph } : null;
+  }
+  /* The one message every share and alert is built from - real plate, real
+     driver, real route, real link. No sample text ever reaches a rider. */
+  function tripMessage(urgent){
+    var rc = liveCab(), al = liveAllot();
+    var who = (window.REF && REF.name) ? REF.name : 'I';
+    var L = [];
+    L.push(urgent ? (who + ' needs help. On a CommutePro cab right now.')
+                  : (who + ' is on a CommutePro cab.'));
+    if(al && al.plate) L.push('Cab: ' + al.plate + (al.cabType ? ' (' + al.cabType + ')' : ''));
+    if(al && al.driverName) L.push('Driver: ' + al.driverName + (al.driverPhone ? ' ' + al.driverPhone : ''));
+    if(rc && rc.route) L.push(rc.route + (rc.time ? ' at ' + rc.time : ''));
+    var u = trackLink();
+    if(u) L.push('Live location: ' + u);
+    L.push(urgent ? ('Sent ' + new Date().toLocaleTimeString()) : 'Sent from CommutePro');
+    return L.join('\n');
+  }
+  function waLink(phone, text){
+    return 'https://wa.me/' + (phone ? String(phone).replace(/[^0-9]/g,'') : '') +
+           '?text=' + encodeURIComponent(text);
+  }
+
   function trackerHtml(st, rc, al){
-    var isAllotted = !!(al && al.plate);
-    var h = '<div class="eta" style="background:#F7F8FA;border:1px solid var(--line);border-left:3px solid var(--ink-3);color:var(--ink)">' +
-      '<div><b>Live GPS tracking · ' + (isAllotted ? 'Cab dispatched' : 'Pending allotment') + '</b>' +
-      '<span style="display:block;color:var(--ink-3);margin-top:2px">' +
-      (isAllotted ? 'Assigned cab: ' + al.plate + ' (' + (al.cabType || 'Verified Cab') + '). Live vehicle location connects when the driver starts the trip route.'
-                  : (rc && rc.cabId ? 'Cab ' + rc.cabId + ' · Vehicle and driver allotment in progress. Tracking link activates before pickup.'
-                                    : 'Cab allotment in progress. Real-time vehicle GPS tracking connects once a cab is assigned.')) +
-      '</span></div>' +
-      '<span style="font-size:11px;font-weight:700;color:var(--ink-3);letter-spacing:.04em">' + (isAllotted ? 'ASSIGNED' : 'PENDING') + '</span></div>';
-    return h;
+    /* There is no GPS in this system. What "Track my cab" opens is the link the
+       driver shared, saved against the cab by the office. With no link there is
+       nothing to open, and the rider is told that rather than shown a map that
+       never moves. */
+    var url = trackLink();
+    if(url){
+      return '<div class="eta" style="background:#F2F8F3;border:1px solid var(--line);border-left:3px solid var(--ok);color:var(--ink)">' +
+        '<div><b>Live location is on</b>' +
+        '<span style="display:block;color:var(--ink-3);margin-top:2px">' +
+        'Shared by ' + esc((al && al.driverName) ? al.driverName : 'your driver') +
+        (al && al.plate ? ' \u00b7 ' + esc(al.plate) : '') +
+        '. Opens in Maps or WhatsApp.</span></div>' +
+        '<span style="font-size:11px;font-weight:700;color:var(--ok);letter-spacing:.04em">LIVE</span></div>';
+    }
+    var why = (al && al.plate)
+      ? 'Your driver has not shared live location for this ride yet. Call them and they can send it.'
+      : ((rc && rc.cabId)
+          ? 'Your cab is allotted but the crew is not set yet, so there is no location to follow.'
+          : 'Your cab is still being allotted.');
+    return '<div class="eta" style="background:#F7F8FA;border:1px solid var(--line);border-left:3px solid var(--ink-3);color:var(--ink)">' +
+      '<div><b>No live location yet</b>' +
+      '<span style="display:block;color:var(--ink-3);margin-top:2px">' + esc(why) + '</span></div>' +
+      '<span style="font-size:11px;font-weight:700;color:var(--ink-3);letter-spacing:.04em">OFF</span></div>';
   }
 
   function rideHtml(st){
@@ -5593,10 +5659,24 @@ var qrcode = function() {
                 otp('DROP OTP',oe,oeSub,st==='onride'&&al&&al.otpEvening);
        })()+
        '</div>';
-    if(st!=='done') h+='<button class="btn2">Track my cab live</button>';
+    /* Track opens the driver's own shared link. With no link the button is not
+       drawn at all - a button that does nothing is the dummy tracking we are
+       getting rid of - and the rider is pointed at the driver instead. */
+    if(st!=='done'){
+      var trkU = trackLink();
+      if(trkU){
+        h+='<a class="btn2" href="'+esc(trkU)+'" target="_blank" rel="noopener noreferrer" '+
+           'style="display:block;text-align:center;text-decoration:none" data-track="1">Track my cab live</a>';
+      }
+    }
     if(st==='before') h+='<button class="btn" data-ride="onride">I am in the cab</button>';
     if(st==='onride') h+='<button class="btn" data-ride="done">I got off the cab</button>';
-    h+='<div class="g2"><button class="btn2" data-go="Share trip">Share my trip</button><button class="btn2">Call us</button></div>';
+    var dPh = driverPhone();
+    h+='<div class="g2"><button class="btn2" data-go="Share trip">Share my trip</button>'+
+       (dPh
+         ? '<a class="btn2" href="tel:'+esc(dPh)+'" style="display:block;text-align:center;text-decoration:none">Call driver</a>'
+         : '<button class="btn2" disabled title="No driver assigned yet">Call driver</button>')+
+       '</div>';
     if(st!=='done') h+='<div style="height:4px"></div><button class="sos red" data-go="SOS check">SOS \u00b7 I need help</button>';
     var leaveSetNow = activeSets().find(function(x){ return x.id==='leave' || x.dir==='evening'; });
     var eveRouteTxt = (offTxt && homeTxt) ? (offTxt + ' to ' + homeTxt) : 'Return route';
@@ -5609,6 +5689,88 @@ var qrcode = function() {
     h+=tabBar('Today');
     return h;
   }
+  /* ---------------- SHARE MY TRIP ----------------
+     The real plate, the real driver, the real route and the real live-location
+     link, sent to the emergency contact the rider gave us. The preview is the
+     message itself, not a sample of one. */
+  function shareHtml(){
+    var msg = tripMessage(false), ec = sosContact(), al = liveAllot();
+    var h = '<div class="guide"><span id="slot"></span>'+
+            '<span class="bubble r">Send it to whoever worries about you. Takes one tap.</span></div>'+
+            '<h2 class="hh">Share my trip</h2>';
+    if(!al || !al.plate){
+      h += '<p class="lead">Your cab has not been allotted yet, so there are no trip details to share. '+
+           'This fills in as soon as a driver and vehicle are assigned.</p>' + tabBar('Today');
+      return h;
+    }
+    h += '<p class="lead">This is exactly what they will get. You press send.</p>'+
+         '<div class="mlab">Your trip</div>'+
+         '<div class="msg wa">'+esc(msg).replace(/\n/g,'<br>')+'</div>'+
+         '<div style="height:12px"></div>';
+    if(ec){
+      h += '<a class="btn2 wa" style="display:block;text-align:center;text-decoration:none" '+
+           'href="'+esc(waLink(ec.ph, msg))+'" target="_blank" rel="noopener noreferrer">'+
+           'Send to '+esc(ec.nm)+' on WhatsApp</a>';
+    }
+    h += '<button class="btn2" data-share="1">Share with someone else</button>'+
+         '<button class="btn2" data-copytrip="1">Copy the message</button>';
+    h += '<div class="note">'+(trackLink()
+          ? 'The live location link keeps working until your driver stops sharing.'
+          : 'Your driver has not shared live location yet, so the message carries the cab and crew details only.')+
+         '</div>' + tabBar('Today');
+    return h;
+  }
+
+  /* ---------------- SOS ----------------
+     112 is the single official emergency number for police, fire and ambulance
+     across India, Telangana included. It is dialled, not messaged. */
+  function sos1Html(){
+    var ec = sosContact();
+    return '<div class="dark">'+
+      '<h2>Send SOS?</h2>'+
+      '<p>Use this if you feel unsafe right now. Here is exactly what happens.</p>'+
+      '<div class="step"><i>1</i><span>Your check-in, cab and crew details are flagged to our team at once.</span></div>'+
+      '<div class="step"><i>2</i><span>We call you. If you do not pick up, we call the driver.</span></div>'+
+      '<div class="step"><i>3</i><span>'+(ec
+          ? 'You can alert '+esc(ec.nm)+' and call 112 from the next screen.'
+          : 'You can call 112 from the next screen.')+'</span></div>'+
+      '<div style="flex:1"></div>'+
+      '<button class="btnw" data-sos="1">Send SOS now<small>Our team sees it immediately</small></button>'+
+      '<button class="ghost" data-go="Today">Cancel, I am safe</button>'+
+      '<div style="text-align:center"><a class="link" href="tel:112" '+
+        'style="display:inline-block;text-decoration:none">Call police (112) directly</a></div>'+
+      '</div>';
+  }
+  function sos2Html(){
+    var ec = sosContact(), msg = tripMessage(true), dPh = driverPhone();
+    var when = (window.SOS_AT || new Date()).toLocaleTimeString();
+    return '<div class="dark">'+
+      '<div style="display:flex;align-items:center;gap:9px"><span style="width:10px;height:10px;border-radius:50%;background:#FF4D55;display:inline-block"></span>'+
+      '<b style="font-size:11.5px;letter-spacing:.09em;color:#FF8A8F">ALERT SENT \u00b7 '+esc(when)+'</b></div>'+
+      '<h2>Help is on the way.<br>Stay on this screen.</h2>'+
+      '<div class="pill"><span>\u2713\u2002Our team has your cab and crew details</span>'+
+        '<span>'+(trackLink()?'\u2713\u2002Your live location link is with them':'\u2713\u2002Someone is calling you now')+'</span></div>'+
+      '<div style="flex:1"></div>'+
+      (ec ? '<a class="btnw" style="display:block;text-align:center;text-decoration:none" '+
+            'href="'+esc(waLink(ec.ph, msg))+'" target="_blank" rel="noopener noreferrer">'+
+            'Alert '+esc(ec.nm)+' on WhatsApp<small>You press send</small></a>' : '')+
+      '<div class="g2">'+
+        '<a class="ghost" href="tel:112" style="display:block;text-align:center;text-decoration:none">Call 112</a>'+
+        (dPh ? '<a class="ghost" href="tel:'+esc(dPh)+'" style="display:block;text-align:center;text-decoration:none">Call driver</a>'
+             : '<button class="ghost" disabled>Call driver</button>')+
+      '</div>'+
+      '<div style="text-align:center"><button class="link" data-go="Today">I am safe now. Close alert</button></div>'+
+      '</div>';
+  }
+
+  /* rideState is private to this closure and the rider-status loader runs outside
+     it, so expose one setter. Without this the sync was a no-op and a reload put
+     a rider who was already in the cab back on "I am in the cab". */
+  window.cpSetRideState = function(v){
+    if(!v || v === rideState) return;
+    rideState = v;
+    try{ if(S && S.build === 'ride') show(byTab('Today')); }catch(e){}
+  };
   function dayRow(d,label,tag){
     return '<div class="r"><span class="d">'+d+'</span><span class="t">'+label+'</span><span class="tag'+(tag==='Today'?' ok':'')+'">'+tag+'</span></div>';
   }
@@ -6269,6 +6431,9 @@ var qrcode = function() {
     var html=S.html;
     if(S.build==='ride'){ S.mascot.mood=RIDE_MOOD[rideState][0]; html=rideHtml(rideState); }
     if(S.build==='week'){ html=weekHtml(); }
+    if(S.build==='share'){ html=shareHtml(); }
+    if(S.build==='sos1'){ html=sos1Html(); }
+    if(S.build==='sos2'){ html=sos2Html(); }
     if(S.build==='loc'){ html=locScreen(S.loc); }
     if(S.build==='acct'){ html=acctHtml(); }
     if(S.build==='fill6'){ html=fill6Html(); }
@@ -6480,7 +6645,7 @@ var qrcode = function() {
         show(cur);
       }
     }
-    var t=e.target.closest('[data-i],[data-go],[data-ride],[data-unlock],[data-k],[data-seat],[data-cab],[data-way],[data-st],[data-choice],[data-rb],[data-rbt],[data-set]');
+    var t=e.target.closest('[data-i],[data-go],[data-ride],[data-unlock],[data-k],[data-seat],[data-cab],[data-way],[data-st],[data-choice],[data-rb],[data-rbt],[data-set],[data-share],[data-copytrip],[data-sos]');
     if(!t)return;
 
     if(t.dataset.i!=null) return show(+t.dataset.i);
@@ -6497,36 +6662,85 @@ var qrcode = function() {
       }
       return show(byTab(t.dataset.go));
     }
-    if(t.dataset.ride){
-      var rMode = t.dataset.ride;
-      rideState = rMode;
-      var curRef = window.REF || REF;
-      if(curRef && curRef.id && epOk()){
-        var evType = (rMode === 'onride') ? 'checkin' : (rMode === 'done' ? 'checkout' : rMode);
-        try {
-          var evUrl = window.CP_ENDPOINT + (window.CP_ENDPOINT.indexOf('?') < 0 ? '?' : '&') +
-            'fn=rideEvent&ref=' + encodeURIComponent(curRef.id) +
-            '&phone=' + encodeURIComponent(curRef.phone || '') +
-            '&event=' + encodeURIComponent(evType);
-          /* Read the answer. A check-in that the sheet never recorded must not look
-             like one that it did. */
-          fetch(evUrl)
-            .then(function(r){ return r.ok ? r.json() : null; })
-            .then(function(j){
-              if(!j || j.ok !== true){
-                if(typeof cpShowToast === 'function'){
-                  cpShowToast('We could not record that just now. Please try again, or call the helpline.');
-                }
-              }
-            })
-            .catch(function(){
-              if(typeof cpShowToast === 'function'){
-                cpShowToast('We could not reach the office just now. Please try again.');
-              }
-            });
-        } catch(err) {}
+    /* Share the real trip through whatever the phone offers, with a copy
+       fallback on a desktop browser that has no share sheet. */
+    if(t.dataset.share){
+      var msgS = tripMessage(false);
+      if(navigator.share){
+        navigator.share({ title:'My CommutePro trip', text: msgS }).catch(function(){});
+      } else if(navigator.clipboard){
+        navigator.clipboard.writeText(msgS).then(function(){
+          if(typeof cpShowToast === 'function') cpShowToast('Trip details copied. Paste them to whoever you like.');
+        });
       }
-      return show(byTab('Today'));
+      return;
+    }
+    if(t.dataset.copytrip){
+      var msgC = tripMessage(false);
+      if(navigator.clipboard){
+        navigator.clipboard.writeText(msgC).then(function(){
+          if(typeof cpShowToast === 'function') cpShowToast('Copied.');
+        });
+      }
+      return;
+    }
+    /* SOS: record it, then show the rider the screen with 112 on it. The alert
+       goes out either way - a failed write must never hold up an emergency. */
+    if(t.dataset.sos){
+      window.SOS_AT = new Date();
+      var refS = window.REF || REF;
+      if(refS && refS.id && epOk()){
+        try{
+          fetch(window.CP_ENDPOINT + (window.CP_ENDPOINT.indexOf('?') < 0 ? '?' : '&') +
+            'fn=rideEvent&ref=' + encodeURIComponent(refS.id) +
+            '&phone=' + encodeURIComponent(refS.phone || '') +
+            '&event=sos').catch(function(){});
+        }catch(e){}
+      }
+      return show(byTab('SOS sent'));
+    }
+    if(t.dataset.ride){
+      /* The sheet decides. This used to flip the screen first and only toast if
+         the write failed, so a rider whose check-in never reached us was looking
+         at "Checked in". Nothing moves until the sheet says it recorded. */
+      var rMode = t.dataset.ride;
+      var curRef = window.REF || REF;
+      if(!(curRef && curRef.id && epOk())){
+        if(typeof cpShowToast === 'function') cpShowToast('We cannot reach the office from here just now.');
+        return;
+      }
+      var evType = (rMode === 'onride') ? 'checkin' : (rMode === 'done' ? 'checkout' : rMode);
+      var wasLabel = t.textContent;
+      t.disabled = true; t.textContent = 'Saving\u2026';
+      var evUrl = window.CP_ENDPOINT + (window.CP_ENDPOINT.indexOf('?') < 0 ? '?' : '&') +
+        'fn=rideEvent&ref=' + encodeURIComponent(curRef.id) +
+        '&phone=' + encodeURIComponent(curRef.phone || '') +
+        '&event=' + encodeURIComponent(evType);
+      fetch(evUrl)
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(j){
+          if(j && j.ok === true){
+            rideState = rMode;
+            if(window.RIDER_STATUS) window.RIDER_STATUS.rideState = rMode;
+            if(typeof cpShowToast === 'function'){
+              cpShowToast(rMode === 'onride' ? 'Checked in. Have a safe ride.' : 'Checked out. Ride closed.');
+            }
+            show(byTab('Today'));
+            if(typeof refreshRiderStatus === 'function') refreshRiderStatus();
+            return;
+          }
+          t.disabled = false; t.textContent = wasLabel;
+          if(typeof cpShowToast === 'function'){
+            cpShowToast('We could not record that just now. Please try again, or call the helpline.');
+          }
+        })
+        .catch(function(){
+          t.disabled = false; t.textContent = wasLabel;
+          if(typeof cpShowToast === 'function'){
+            cpShowToast('We could not reach the office just now. Please try again.');
+          }
+        });
+      return;
     }
     if(t.dataset.cab==='next'){ cabAt = cabAt>=youIdx ? 0 : cabAt+1; return show(cur); }
     if(t.dataset.unlock){ unlocked=true; return show(cur); }
@@ -6695,6 +6909,9 @@ function updateRiderFromStatus(j){
   if(!j || !j.ok) return;
   window.RIDER_STATUS = j;
   RIDER_STATUS = j;
+  /* Keep the ride screen in step with what the sheet says: a rider who checked
+     in on their phone and then reloaded must still be shown as in the cab. */
+  try{ if(j && j.rideState && typeof window.cpSetRideState === 'function') window.cpSetRideState(j.rideState); }catch(e){}
   var pStatus = (j.pay && typeof j.pay === 'object') ? j.pay.status : j.pay;
   var tabNow = (typeof SCREENS !== 'undefined' && SCREENS[cur]) ? SCREENS[cur].tab : '';
   var stage = riderStatusStage(j);

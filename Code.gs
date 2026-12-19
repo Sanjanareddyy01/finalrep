@@ -43,7 +43,7 @@ var TABS = {
           'Created','Updated'],
   Pools: ['Pool ID','Route','Leg','Login time','Seater','Riders','Status','Approved by','Approved at','Created'],
   Cabs: ['CabID','PoolID','Leg','Seater','Time','Route','Venue','Price','HandedAt','Status','RidersJSON','AllottedDate'],
-  ScheduledCabs: ['CabID','PoolID','Leg','Route','DriverName','DriverPhone','VehiclePlate','CabType','OTPMorning','OTPEvening','StartDate','EndDate','CreatedAt'],
+  ScheduledCabs: ['CabID','PoolID','Leg','Route','DriverName','DriverPhone','VehiclePlate','CabType','OTPMorning','OTPEvening','TrackURL','StartDate','EndDate','CreatedAt'],
   Zones: ['Zone','Type','Active','Lat','Lng','RadiusKm'],
   Pricing: ['Home zone','Office zone','3 seater','4 seater','6 seater'],
   Payments: ['Ref','Name','Amount','UTR','Submitted','Verified','Verified by'],
@@ -247,6 +247,18 @@ function normCol_(h) {
  * the sheet. routeAppend_ was already made tolerant when writing; this is the
  * same tolerance when reading.
  */
+/**
+ * A tracking link we are willing to hand to a rider, or nothing.
+ * Anything that is not plainly http(s) is dropped rather than stored.
+ */
+function safeTrackUrl_(v) {
+  var u = String(v === undefined || v === null ? '' : v).trim();
+  if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) return '';
+  if (u.length > 2000) return '';
+  return u;
+}
+
 function cellOf_(row, name) {
   if (!row) return '';
   if (row[name] !== undefined) return row[name];
@@ -1632,6 +1644,10 @@ function saveAllotment_(p) {
       'CabType': cabType,
       'OTPMorning': p.otpMorning || p.otpMorn || '',
       'OTPEvening': p.otpEvening || p.otpEve || '',
+      /* The driver's own live-location link, as shared from WhatsApp or Maps.
+         Only http(s) is accepted: this URL is opened on a rider's phone, so a
+         javascript: or data: link pasted in here must never reach them. */
+      'TrackURL': safeTrackUrl_(p.trackUrl || p.trackURL || ''),
       'StartDate': startDate,
       'EndDate': endDate,
       'CreatedAt': now_()
